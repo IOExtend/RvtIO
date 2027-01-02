@@ -239,6 +239,8 @@ namespace RvtIO.Model
             internal bool? InstanceIsAdaptiveComponent;
             internal bool? InstanceIsVertical;
             internal bool? InstanceIsUnanchored;
+            internal bool InstanceHasNoConnectors;
+            internal bool MiddleElevationAtEnd;
             internal InstancePlacement? Placement;
             internal int? NativeStructuralType;
             internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? FamilyLevelRefs;
@@ -420,6 +422,7 @@ namespace RvtIO.Model
             internal bool? InstancesHaveStructuralMaterial;
             internal bool? IsCornerMullion;
             internal string? FamilyOmniClassCode;
+            internal string? FamilyStructuralCodeName;
             internal bool? UnhostedFamilyIsInPlace;
             internal bool FamilyElevationIsFixed;
             internal int? FamilyLightSourceBits;
@@ -1170,6 +1173,28 @@ namespace RvtIO.Model
             }
         }
 
+        /// <summary>A family instance whose stored connector manager is null.</summary>
+        [JsonIgnore]
+        internal bool InstanceHasNoConnectors
+        {
+            get => _familyPlacement?.InstanceHasNoConnectors == true;
+            set
+            {
+                if (value || _familyPlacement != null) (_familyPlacement ??= new()).InstanceHasNoConnectors = value;
+            }
+        }
+
+        /// <summary>A pipe, duct or other MEP curve whose stored end reference is its end, not its start.</summary>
+        [JsonIgnore]
+        internal bool MiddleElevationAtEnd
+        {
+            get => _familyPlacement?.MiddleElevationAtEnd == true;
+            set
+            {
+                if (value || _familyPlacement != null) (_familyPlacement ??= new()).MiddleElevationAtEnd = value;
+            }
+        }
+
         /// <summary>The stored placement of a family instance.</summary>
         [JsonIgnore]
         internal InstancePlacement? Placement
@@ -1260,6 +1285,17 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyOmniClassCode = value;
+            }
+        }
+
+        /// <summary>FamilyBase.m_structuralCodeName as stored.</summary>
+        [JsonIgnore]
+        internal string? FamilyStructuralCodeName
+        {
+            get => _familySymbol?.FamilyStructuralCodeName;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyStructuralCodeName = value;
             }
         }
 

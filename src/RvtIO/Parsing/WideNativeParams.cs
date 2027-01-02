@@ -304,6 +304,7 @@ internal sealed partial class WideNativeParams
         return new(pattern, color, Int(values, "m_endCap"), Int(values, "m_openingWrapping"), Int(values, "m_structuralMaterialLayerIndex"))
         {
             Absorptance = absorptance,
+            VariableLayer = Int(values, "m_variableLayerIdx"),
             Roughness = roughness,
             Layers = layers.Select(l => (l.ThicknessFt, l.MaterialId)).ToArray(),
         };

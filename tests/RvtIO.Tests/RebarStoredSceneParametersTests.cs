@@ -170,6 +170,49 @@ public class RebarStoredSceneParametersTests
         Assert.Equal(cut ? [host] : [new StoredRebarValue(900, StorageType.Double, 2.5), new(901, StorageType.Double, 3.5), host], stored);
     }
 
+    [Fact]
+    public void AnUnsetFieldOfABarTypeKeepsTheStoredValueAndNoParameterIsListedTwice()
+    {
+        const int identifier = 1, elementId = 2, row = 3, set = 4, type = 5;
+        static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null) =>
+            new(name, type, mods, 0, null, reference, null, null);
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                new(identifier, "Identifier", 0, 2, [Field("m_id64", 11)], []),
+                new(elementId, "ElementId", 0, 1, [Field("m_id", 14, 0, identifier)], []),
+                new(row, "ParamValueDouble", 0, 1, [Field("m_value", 7), Field("m_paramId", 14, 0, elementId)], []),
+                new(set, "ParamValueSetDouble", 0, 1, [Field("m_paramSet", 14, 0x50, row)], []),
+                new(type, "RebarBarType", 0, 1, [Field("m_pParamValueSetDouble", 14, 1)], []),
+            ],
+        };
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write((ushort)type);
+        w.Write(1u);
+        w.Write((ushort)set);
+        w.Write(2u);
+        w.Write(2.5);
+        w.Write((long)BuiltInParameter.REBAR_STANDARD_BEND_DIAMETER);
+        w.Write(3.5);
+        w.Write((long)BuiltInParameter.REBAR_BAR_DEFORMATION_TYPE);
+        byte[] block = stream.ToArray();
+        var walker = new WideBlockWalker(schema, RebarReader.Key, WideNativeParams.StoreRowClasses);
+        var walk = walker.Run(block, 0, block.Length, type);
+        var byQueue = RebarReader.ByQueue(walk);
+        byQueue[-1] =
+        [
+            new("RebarBarType.m_standardBendDiam", WideBlockWalker.CaptureKind.Real, 0, 1e30, null, true, -1, "RebarBarType", "m_standardBendDiam"),
+            new("RebarBarType.m_deformationType", WideBlockWalker.CaptureKind.Integer, 0, 0, null, true, -1, "RebarBarType", "m_deformationType"),
+        ];
+
+        var stored = RebarReader.StoredValuesOf(walker, walk, byQueue, isBarType: true);
+
+        Assert.Equal([Number(BuiltInParameter.REBAR_STANDARD_BEND_DIAMETER, 2.5),
+            Whole(BuiltInParameter.REBAR_BAR_DEFORMATION_TYPE, StorageType.Integer, 0)], stored);
+    }
+
     private static StoredRebarValue Number(BuiltInParameter id, double value) => new((int)id, StorageType.Double, value);
 
     private static StoredRebarValue Whole(BuiltInParameter id, StorageType type, int value) => new((int)id, type, value);

@@ -9,6 +9,10 @@ internal sealed record RebarSetValues(int? Quantity, int? LayoutRule, double? Ma
     int ShapeId, int? HookId0, int? HookId1, bool Unrotated0, bool Unrotated1, bool NoTreatment0, bool NoTreatment1,
     IReadOnlyList<(int Id, double Value)> Dimensions, bool Whole = true)
 {
+    /// <summary>The bars are of varying length and all store the shape parameters of the instance.</summary>
+    internal bool BarsAlike { get; init; }
+    /// <summary>The stored length of each included bar of a set of varying lengths, feet; null where a bar stores none.</summary>
+    internal IReadOnlyList<double>? IncludedLengths { get; init; }
     internal string? ShapeName { get; init; }
     internal int? ShapeStyle { get; init; }
     internal int? StirrupAttachment { get; init; }

@@ -46,8 +46,11 @@ internal sealed partial class SceneParameters
             // the one rule seen
             if (wall && area.LayoutRule == 3) yield return (LayoutRule, null, "Maximum Spacing");
         }
-        else if (element.SceneReinforcement is { SheetTypeId: int type, FabricArea: { } whole })
+        else if (element.SceneReinforcement is { SheetTypeId: int type } placed)
         {
+            foreach (var cut in CutValues(type, placed.CutSize)) yield return cut;
+            if (placed.FabricArea is not { } whole) yield break;
+            if (LocationInFloor(element, whole) is { } side) yield return (FabricLocationSlab, "Location", side);
             if (StoredLength(whole.CoverOffset) is { } cover) yield return (FabricCoverOffset, null, cover);
             // whether a sheet takes the lengths of its area or of its type was not seen: only where they agree
             if (StoredLength(whole.MajorLapSplice) is { } major && StoredRebar(type, RebarReader.MajorLapSplice) == whole.MajorLapSplice)
@@ -57,8 +60,9 @@ internal sealed partial class SceneParameters
         }
         else if (element.SceneReinforcement?.FabricArea is { } fabric)
         {
-            if (_document.GetElement(fabric.SheetTypeId) is { Name.Length: > 0 } sheet)
+            if (_document.GetElement(fabric.SheetTypeId) is { Name.Length: > 0 } sheet && RecordClass(sheet) == "FabricSheetType")
                 yield return (FabricSheet, null, sheet.Name);
+            if (LocationInFloor(element, fabric) is { } side) yield return (FabricLocationSlab, "Location", side);
             // the one position seen
             if (fabric.LapSplicePosition == 1) yield return (LapSplicePosition, null, "Major Half-way Stagger");
             if (StoredLength(fabric.MajorLapSplice) is { } major) yield return (MajorLapSpliceLength, null, major);
@@ -66,6 +70,26 @@ internal sealed partial class SceneParameters
             if (StoredLength(fabric.CoverOffset) is { } cover) yield return (FabricCoverOffset, null, cover);
         }
     }
+
+    // The sides of a floor only: a wall has its own names, which were not compared.
+    private string? LocationInFloor(Element element, FabricAreaValues area) =>
+        _document.RawData.RebarStoredValues?.TryGetValue((uint)element.Id, out var stored) == true
+        && stored.FirstOrDefault(value => value.ParameterId == (int)BuiltInParameter.HOST_ID_PARAM).Value is int host
+        && _document.GetElement(host) is { } floor && RvtSceneReader.CategoryName(floor) == "Floors"
+            ? area.Location switch { 0 => "Top", 1 => "Bottom", _ => null } : null;
+
+    // The box around the cut outline, and the mass of the sheet the type's mass per area gives that box.
+    private IEnumerable<(int Id, string? Caption, string Text)> CutValues(int type, (double Length, double Width)? cut)
+    {
+        if (cut is not var (length, width)) yield break;
+        yield return (CutOverallLength, "Cut Overall Length", Number(length * 304.8, "mm"));
+        yield return (CutOverallWidth, "Cut Overall Width", Number(width * 304.8, "mm"));
+        if (StoredRebar(type, RebarReader.SheetMass) is { } mass && StoredRebar(type, RebarReader.OverallLength) is > 0 and double overallLength
+            && StoredRebar(type, RebarReader.OverallWidth) is > 0 and double overallWidth)
+            yield return (CutSheetMass, "Cut Sheet Mass", Number(mass * length * width / (overallLength * overallWidth), "kg"));
+    }
+
+    private const int FabricLocationSlab = -1017702, CutOverallLength = -1017709, CutOverallWidth = -1017710, CutSheetMass = -1017712;
 
     // Built-in parameters that BuiltInParameter does not name; their captions are in the parameter table.
     private const int LayoutRule = -1018001;

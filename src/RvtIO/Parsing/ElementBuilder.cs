@@ -5949,6 +5949,8 @@ internal static partial class ElementBuilder
 
             if (stringFields.TryGetValue("1773:m_omniClassCode", out string? omniClassCode) && omniClassCode.Length > 0)
                 e.FamilyOmniClassCode = omniClassCode;
+            if (stringFields.TryGetValue("1773:m_structuralCodeName", out string? codeName) && codeName.Length > 0)
+                e.FamilyStructuralCodeName = codeName;
             e.ExtensibleStorage = np.ExtensibleStorage;
             // The scene projection consumes the parameter values, but has no use for the
             // source lists, room rules and store provenance used by document exports.

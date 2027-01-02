@@ -135,8 +135,9 @@ internal static partial class ElementBuilder
         }
         else if (slab)
         {
-            var sizes = SlabSizes(geometry, solids, volume, uncut: cuts is HostCutSteps { MayCutOutline: false },
-                elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
+            bool elevations = (state.ProjectBasePointElevation() ?? state.SourceProjectBasePointElevation) is double z && Math.Abs(z) <= 1e-9;
+            var sizes = SlabSizes(geometry, solids, volume, uncut: cuts is HostCutSteps { MayCutOutline: false }, floor: recordClass == "Floor",
+                elevations);
             // Where the solid alone gives no thickness, its faces can still be the width of the type apart.
             if (sizes?.Thickness == null && SpacedThickness(element, state, geometry) is double spaced)
             {
@@ -145,6 +146,14 @@ internal static partial class ElementBuilder
                 if (recordClass == "Floor" && cuts is HostCutSteps { MayCutOutline: false })
                     sizes = SlopedSlabSizes(geometry, volume, spaced) ?? sizes;
                 sizes = (sizes ?? new(null)) with { Thickness = spaced };
+            }
+            if (recordClass == "Floor")
+            {
+                // A body no higher than its layers is level, whatever is cut into it: its lowest and highest points are the
+                // elevations of the floor.
+                if (elevations && sizes?.Top == null && LevelElevations(element, state, geometry) is { } span)
+                    sizes = (sizes ?? new(null)) with { LevelSpan = span };
+                if (sizes?.Volume == null && volume != null) sizes = (sizes ?? new(null)) with { BodyVolume = volume };
             }
             element.SolidSizes = sizes;
         }
@@ -219,6 +228,21 @@ internal static partial class ElementBuilder
             (point[0] - origin[0]) * axis[0] + (point[1] - origin[1]) * axis[1] + (point[2] - origin[2]) * axis[2];
     }
 
+    // The highest and lowest point of a body that is as high as the layers of its type.
+    private static (double High, double Low)? LevelElevations(Element element, ParsingState state, GeometryData geometry)
+    {
+        if (state.SystemOccurrenceTypeIds.GetValueOrDefault((uint)element.Id) is not { BlockCount: 1, TypeId: > 0 and int typeId }
+            || !state.HostTypeCompoundStructures.TryGetValue((uint)typeId, out var type)
+            || type is not { BlockCount: 1, Layers.Length: > 0 }) return null;
+        bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
+        double low = double.PositiveInfinity, high = double.NegativeInfinity;
+        foreach (var face in geometry.ReadFaces)
+            if (ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken) && face.OuterVertices is { } loop)
+                ExtendZ(loop, ref low, ref high);
+        double width = type.Layers.Sum(layer => BitConverter.Int64BitsToDouble(layer.LayerWidthBits));
+        return Math.Abs(high - low - width) <= SlabLevelTolerance ? (high, low) : null;
+    }
+
     // The stored width of the layers of the type, where the parallel faces of the body are exactly that far apart.
     private static double? SpacedThickness(Element element, ParsingState state, GeometryData geometry)
     {
@@ -288,7 +312,7 @@ internal static partial class ElementBuilder
     }
 
     private static HostSolidSizes? SlabSizes(GeometryData geometry, IReadOnlyList<GeoBrepSolid> solids, double? volume,
-        bool uncut, bool elevations)
+        bool uncut, bool floor, bool elevations)
     {
         var faces = geometry.ReadFaces;
         bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
@@ -378,7 +402,10 @@ internal static partial class ElementBuilder
             thickness = z1 - z0;
             if (elevations) (high, low) = (z1, z0);
         }
-        return new(volume, area, perimeter, thickness, high, low);
+        // The chords of a curved side miss the area, but an uncut floor between two levels is a prism.
+        bool prismatic = floor && curved && uncut && volume != null && thickness != null;
+        if (prismatic) area = volume / thickness;
+        return new(volume, area, perimeter, thickness, high, low) { PrismArea = prismatic };
 
         double CapElevation(int index) => faces[index].OuterVertices![0][2];
 
@@ -494,7 +521,6 @@ internal static partial class ElementBuilder
         bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
         var sides = new List<(double[] Normal, GeoFace Face, double Area)>();
         bool tilted = false, undrawn = false;
-        double projected = 0;
         foreach (var face in geometry.ReadFaces)
         {
             if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken))
@@ -504,7 +530,6 @@ internal static partial class ElementBuilder
             }
             if (!face.PlaneSurface || face.CurvedSurface) return null;
             if (BrepMeasures.FaceUnitNormal(face) is not { } normal || BrepMeasures.NetFaceArea(face) is not { } area) return null;
-            if (axis is { } projectionAxis) projected += area * Across(normal, projectionAxis);
             tilted |= Math.Abs(normal[2]) is > 1e-6 and < 1 - 1e-6;
             if (Math.Abs(normal[2]) <= 1e-6 && (axis is not { } along || Math.Abs(normal[0] * along.X + normal[1] * along.Y) <= 1e-6))
                 sides.Add((normal, face, area));
@@ -545,44 +570,56 @@ internal static partial class ElementBuilder
         bool uneven = evenSidesOnly && Math.Abs(wall.High - wall.Low) > 1e-6;
         if (uneven && (axis == null || !cutsKnown)) return null;
         bool stepped = wall.Planes != 2;
-        if (stepped && (axis == null || tilted || undrawn || geometry.GhostNodes is { Count: > 0 })) return null;
-        // Projected area counts only where material remains. Check for openings across the whole side even when the cut
+        if (stepped && (tilted || undrawn || geometry.GhostNodes is { Count: > 0 })) return null;
+        // A side counts only where material remains. Check for openings across the whole side even when the cut
         // history allows unequal sides, since coplanar patches can surround a hole without storing an inner ring.
         if ((uneven || stepped) && (wall.Open || Holed(wall.LowSide, wall.Direction) || Holed(wall.HighSide, wall.Direction))) return null;
-        if (stepped && axis is { } drive)
+        if (stepped)
         {
+            // Without a stored drive line the sides give one, which the body has to prove below.
+            var drive = axis ?? (-wall.Direction[1], wall.Direction[0]);
             var origin = sides[0].Face.OuterVertices![0];
             double Offset(double[] point) => (point[1] - origin[1]) * drive.X - (point[0] - origin[0]) * drive.Y;
             double low = double.PositiveInfinity, high = double.NegativeInfinity;
+            double start = double.PositiveInfinity, end = double.NegativeInfinity;
+            var shaft = new List<double[]>(); // the mouths of the holes in the top and bottom of the wall
             foreach (var face in geometry.ReadFaces)
+            {
                 foreach (var point in face.OuterVertices!)
                 {
-                    double offset = Offset(point);
+                    double offset = Offset(point), run = point[0] * drive.X + point[1] * drive.Y;
                     (low, high) = (Math.Min(low, offset), Math.Max(high, offset));
+                    (start, end) = (Math.Min(start, run), Math.Max(end, run));
                 }
-            if (!(Math.Abs(high - low - width) <= 1e-6)) return null;
-
-            // Every ray across a closed body enters and leaves it. Half the total projected face area counts each crossing
-            // pair, including pairs across recesses. A supporting plane covers the whole side only if it accounts for that half.
-            double complete = Math.Max(CompleteSide(low), CompleteSide(high));
-            return complete > 0 ? (complete, false) : null;
-
-            double CompleteSide(double offset)
-            {
-                double area = 0, projection = 0;
-                foreach (var (normal, face, net) in sides)
-                {
-                    if (!face.OuterVertices!.All(point => Math.Abs(Offset(point) - offset) <= 1e-6)) continue;
-                    if (face.InnerVertices is { Count: > 0 }) return 0;
-                    area += net;
-                    projection += net * Across(normal, drive);
-                }
-                return Math.Abs(projected / 2 - projection) <= Math.Min(1e-6, projection * 1e-9) ? area : 0;
+                if (face.InnerVertices is { } holes && BrepMeasures.FaceUnitNormal(face) is { } up && Math.Abs(up[2]) > 1 - 1e-6)
+                    foreach (var hole in holes) shaft.AddRange(hole);
             }
+            if (!(Math.Abs(high - low - width) <= 1e-6)) return null;
+            // Ends that happen to be the width apart are not taken for the sides: the body runs farther than it is thick.
+            if (axis == null && !(end - start > width + 1e-6)) return null;
+
+            // A side is complete when every step of the wall looks away from it, and then its plane covers the whole side.
+            // Steps that look both ways leave neither side complete; a shaft inside the thickness is no step of either.
+            double Facing(GeoFace face) => BrepMeasures.FaceUnitNormal(face) is { } normal
+                ? Math.Sign(normal[0] * wall.Direction[0] + normal[1] * wall.Direction[1]) : 0;
+            double lowFacing = Facing(wall.LowSide[0]);
+            double bottom = Across(wall.LowSide[0]), top = Across(wall.HighSide[0]);
+            bool lowStepped = false, highStepped = false;
+            foreach (var (normal, face, _) in sides)
+            {
+                if (!IsParallel(normal, wall.Direction) || !(Across(face) > bottom + 1e-6 && Across(face) < top - 1e-6)
+                    || face.OuterVertices!.All(point => shaft.Exists(mouth => Math.Abs(mouth[0] - point[0]) <= 1e-6
+                        && Math.Abs(mouth[1] - point[1]) <= 1e-6 && Math.Abs(mouth[2] - point[2]) <= 1e-6))) continue;
+                if (Facing(face) == lowFacing) lowStepped = true;
+                else highStepped = true;
+            }
+            bool lowComplete = !lowStepped && wall.Low >= larger, highComplete = !highStepped && wall.High >= larger;
+            return lowComplete || highComplete ? (larger, false) : null;
+
+            double Across(GeoFace face) => face.OuterVertices![0][0] * wall.Direction[0] + face.OuterVertices[0][1] * wall.Direction[1];
         }
         return (larger, uneven);
 
-        static double Across(double[] normal, (double X, double Y) drive) => Math.Abs(normal[1] * drive.X - normal[0] * drive.Y);
         static bool IsParallel(double[] a, double[] b) => Math.Abs(a[0] * b[0] + a[1] * b[1]) > 1 - 1e-6;
 
         static bool Holed(List<GeoFace> side, double[] direction) => BrepMeasures.BoundsOpening(
@@ -612,8 +649,19 @@ internal sealed record HostSolidSizes(double? Volume, double? Area = null, doubl
     /// <summary>Set for a framing member or column, whose <see cref="Volume"/> is the one of the drawn (Fine) detail level.</summary>
     internal MemberSolids? Member { get; init; }
 
+    /// <summary>The volume of the body of a floor that <see cref="Volume"/> does not give; whether Revit shows it depends on the
+    /// shape editing of the floor.</summary>
+    internal double? BodyVolume { get; init; }
+
+    /// <summary>The highest and lowest point of a floor as high as its layers, where <see cref="Top"/> is not known; a shape edited
+    /// floor can be that high without being level.</summary>
+    internal (double Top, double Bottom)? LevelSpan { get; init; }
+
     /// <summary>The area, and for a floor also the volume and perimeter, were compared with Revit's in files of Revit 2022 only.</summary>
     internal bool Only2022 { get; init; }
+
+    /// <summary>The area is the volume over the height of a curved floor, compared in files of Revit 2022 only.</summary>
+    internal bool PrismArea { get; init; }
 }
 
 /// <summary>Whether a framing member or column is drawn as a placed symbol, whether its shape can be another one at the Medium detail

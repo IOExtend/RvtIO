@@ -58,6 +58,7 @@ public class ReinforcementRecordTests
             new(Rounding, "RebarRoundingDataItem", 0, 1, [Field("m_totalLengthRounding", 7)], []),
             new(InputMember, "InputMemberId", 0, 1, [Id("m_elementId"), Field("m_subelementKey", 4)], []),
             new(Connection, "StructuralConnectionHandler", ElementBase, 1, hasMemberList ? [Field("m_inputMemberIds", 14, 0x50, InputMember)] : [], []),
+            new(40, "FabricWireType", ElementBase, 1, [Field("m_wireDiameter", 7)], []),
             .. new[] { "Rebar", "ReinforcementSettings", "JoistSystem", "JoistSystemAttr" }
                 .Select((name, index) => new SchemaClass(First + index, name, 0, 1, [], [])),
         ],
@@ -240,6 +241,18 @@ public class ReinforcementRecordTests
                 new(RebarReader.OverallLength, StorageType.Double, 20.0), new(RebarReader.MajorWires, StorageType.Integer, 16),
                 new((int)BuiltInParameter.MATERIAL_ID_PARAM, StorageType.ElementId, -1), new StoredRebarValue(RebarReader.SheetMass, StorageType.Double, 56.8),
             ], data.StoredValues[3]);
+    }
+
+    [Theory]
+    [InlineData(0.02, true)]
+    // the unset number of a double, and no diameter
+    [InlineData(1e30, false)]
+    [InlineData(0, false)]
+    public void TheDiameterOfAWireTypeIsKeptForTheAreasOfItsSheetTypes(double diameter, bool kept)
+    {
+        var data = Read(true, Element(40, w => w.Write(diameter)));
+        Assert.Equal(kept ? [new StoredRebarValue((int)BuiltInParameter.REBAR_BAR_DIAMETER, StorageType.Double, diameter)] : Array.Empty<StoredRebarValue>(),
+            data.StoredValues.GetValueOrDefault(1u) ?? []);
     }
 
     [Fact]

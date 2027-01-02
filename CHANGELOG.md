@@ -8,10 +8,27 @@ API between minor releases.
 
 ### Added
 
+- Scene: more rebar covers, the total length and volume of rebar sets whose varying bars store their lengths, and the types of
+  roof soffits and railings (Revit 2022); the `Electrical Data` of lighting fixtures (Revit 2022 and 2027); the material of slab
+  edge types and toposurfaces by category (Revit 2027). Exports are unchanged.
+- Scene (Revit 2022): the cut sizes and cut mass of fabric sheets, the `Location` of fabric reinforcement in floors, the areas per
+  length and the physical asset of sheet types, and the length and dimensions of rebar sets whose varying bars are all alike.
+  Exports are unchanged.
+- Scene: a rebar container lists its container type, and an unset field of a bar type no longer replaces a stored value.
+- Scene (Revit 2022): the `Code Name` of structural types, the `Host` and `Work Plane` of more family instances, the
+  `System Type` of unconnected plumbing fixtures, and the structural flag and usage of walls with rebar cover. The `Middle
+  Elevation` of an MEP curve that refers to its end is that of the end. Exports are unchanged.
+- Scene: floors list `Elevation at Top` and `Elevation at Bottom` also in a read with partition scratch, as the site makes it.
+- Scene: a wall with a notch in an end, a mitred end or a shaft inside its thickness, or with steps and no stored drive line, lists its
+  `Area` again where all its steps are on one side.
 - Scene: a stair is an element, the parent of its runs, landings and supports, with its height, risers, tread depth and the
   types its stair type names. Exports are unchanged.
 - Scene: the `Area` of more walls, the `Length` of mitred mullions, and the `Volume`, `Area` and `Perimeter` of a sloped flat
   floor (Revit 2022).
+- Scene (Revit 2022 and 2027): sketched floors and ceilings list the `Perimeter` of their sketch and floors the `Thickness` of
+  their type; in Revit 2022 more floors list `Volume`, `Area` and elevations. Exports are unchanged.
+- Scene: roofs list their offsets, cutoff, ridge height, eave cut, thickness, extrusion and face constraints; footprint roofs and
+  floors their `Slope`; toposurfaces of Revit 2027 their areas. Exports are unchanged.
 - Scene: structural framing of Revit 2022 files lists `Cut Length`. A member that a structural connection joins now lists none, also for
   Revit 2027.
 - Scene: moments and masses per length with their unit, and `Categorize as` of a wall in a curtain wall cell (Revit 2022).

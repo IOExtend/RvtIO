@@ -66,7 +66,8 @@ public class Format2027SchemaTests
                 new(3, "HostObjAttr", 0, 1, [.. Enumerable.Range(0, cells + 1).Select(i => Field("m_pointer" + i, 14) with { Mods = 1 })], []),
                 new(4, "CompoundStructure", 0, 1,
                     [new("m_coarseScaleFillPatternElemId", 14, 0, 0, null, 2, null, null), Field("m_coarseScaleFillColor", 5),
-                        Field("m_endCap", 4), Field("m_openingWrapping", 4), Field("m_structuralMaterialLayerIndex", 4)], []),
+                        Field("m_endCap", 4), Field("m_openingWrapping", 4), Field("m_structuralMaterialLayerIndex", 4),
+                        Field("m_variableLayerIdx", 4)], []),
                 new(5, "AnalyticalPropertiesCell", 0, 1, [Field("m_absorptance", 7), Field("m_roughness", 4)], []),
             ],
         };
@@ -74,7 +75,7 @@ public class Format2027SchemaTests
         using var writer = new BinaryWriter(stream);
         writer.Write((ushort)3);
         for (int i = 0; i <= cells; i++) { writer.Write(uint.MaxValue); writer.Write((ushort)(i == 0 ? 4 : 5)); }
-        writer.Write(12L); writer.Write(33023); writer.Write(1); writer.Write(3); writer.Write(0);
+        writer.Write(12L); writer.Write(33023); writer.Write(1); writer.Write(3); writer.Write(0); writer.Write(2);
         for (int i = 0; i < cells; i++) { writer.Write(absorptance); writer.Write(roughness); }
         var block = stream.ToArray();
         var reader = new WideNativeParams(schema);
@@ -84,6 +85,7 @@ public class Format2027SchemaTests
         var fields = reader.HostTypeFields(walk, []);
         Assert.NotNull(fields);
         Assert.Equal((12, 33023, 1, 3, 0), (fields.Value.PatternId, fields.Value.Color, fields.Value.EndCap, fields.Value.OpeningWrapping, fields.Value.StructuralLayer));
+        Assert.Equal(2, fields.Value.VariableLayer);
         Assert.Equal(cells == 1 ? absorptance : null, fields.Value.Absorptance);
         Assert.Equal(cells == 1 && roughness == 1 ? 1 : null, fields.Value.Roughness);
     }

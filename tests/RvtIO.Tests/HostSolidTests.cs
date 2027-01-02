@@ -132,6 +132,19 @@ public class HostSolidTests
     }
 
     [Theory]
+    [InlineData(0d, 1d)]
+    [InlineData(3d, null)]  // the point is off elevation zero
+    [InlineData(null, null)] // neither read reached the point
+    public void FloorElevationsTakeTheBasePointOfASourceRead(double? basePoint, double? top)
+    {
+        // A read with partition scratch fills no table of the base points.
+        var floor = new Element { Id = 1, NativeRootClassName = "Floor", CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = Box(10, 4, 1, volume: 40) };
+        ElementBuilder.MeasureHostSolids(floor, new ParsingState { SourceProjectBasePointElevation = basePoint });
+        Assert.Equal(top, floor.SolidSizes!.Top);
+    }
+
+    [Theory]
     [InlineData(true)]
     // the history of the floor was not decoded
     [InlineData(null)]
@@ -223,6 +236,15 @@ public class HostSolidTests
         Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
     }
 
+    [Fact]
+    public void WallWhoseUnsteppedSideIsTheSmallerOneHasNoArea()
+    {
+        // A slanted groove cuts the low side without a face parallel to it, so no side is known to be the larger whole one.
+        var geometry = SteppedWall(bothSides: false,
+            outline: [(0, 0), (1, 0), (4.5, 0.4), (8, 0), (10, 0), (10, 0.75), (5, 0.75), (5, 1), (0, 1)]);
+        Assert.Null(Measure("SWall", geometry, width: 1, hasDriveLine: true, cutout: true).SolidSizes!.Area);
+    }
+
     [Theory]
     [InlineData(true, 80d)]
     [InlineData(null, null)] // the cuts were not read
@@ -263,10 +285,46 @@ public class HostSolidTests
         Assert.Equal(area, instance.Properties.SingleOrDefault(property => property.Name == "Area")?.Value.Text);
     }
 
-    private static GeometryData SteppedWall(bool bothSides, bool? openingPatches = null)
+    [Theory]
+    // a notch in one end: its faces cover more than the other side does, which is complete all the same
+    [InlineData(true)]
+    // and so is it where the wall has no stored drive line (and no cutout, which unequal sides would need it for)
+    [InlineData(false)]
+    public void WallWithANotchedEndHasTheAreaOfItsCompleteSide(bool drive)
+    {
+        var geometry = SteppedWall(bothSides: false, outline: [(0, 0), (9, 0), (9, 0.25), (10, 0.25), (10, 1), (0, 1)]);
+        double? area = Measure("SWall", geometry, width: 1, hasDriveLine: drive, cutout: drive).SolidSizes!.Area;
+        Assert.Equal(80, area!.Value, 6);
+    }
+
+    [Theory]
+    [InlineData(true, 80d)]
+    // without the holes in the top and bottom the same faces are steps that look both ways
+    [InlineData(false, null)]
+    public void ShaftInsideAWallIsNoStepOfItsSides(bool mouths, double? expected)
+    {
+        var geometry = SteppedWall(bothSides: false);
+        (double X, double Y)[] shaft = [(1, 0.25), (2, 0.25), (2, 0.5), (1, 0.5)];
+        static List<double[]> Ring((double X, double Y)[] corners, double z) => [.. corners.Select(c => new[] { c.X, c.Y, z })];
+        if (mouths)
+        {
+            geometry.Faces[0].InnerVertices = [Ring(shaft, 0)];
+            geometry.Faces[1].InnerVertices = [Ring(shaft, 8)];
+        }
+        for (int i = 0; i < 4; i++)
+        {
+            var (a, b) = (shaft[(i + 1) % 4], shaft[i]);
+            geometry.Faces.Add(new() { PlaneSurface = true, OuterVertices = [[a.X, a.Y, 0], [b.X, b.Y, 0], [b.X, b.Y, 8], [a.X, a.Y, 8]] });
+        }
+        geometry.BrepSolids![0].FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)];
+        double? area = Measure("SWall", geometry, width: 1, hasDriveLine: true, cutout: true).SolidSizes!.Area;
+        Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
+    }
+
+    private static GeometryData SteppedWall(bool bothSides, bool? openingPatches = null, (double X, double Y)[]? outline = null)
     {
         // Each recess occupies half the run. With opposite recesses, neither extreme contains more than half a side.
-        (double X, double Y)[] outline = bothSides
+        outline ??= bothSides
             ? [(0, 0.25), (5, 0.25), (5, 0), (10, 0), (10, 0.75), (5, 0.75), (5, 1), (0, 1)]
             : [(0, 0), (10, 0), (10, 0.75), (5, 0.75), (5, 1), (0, 1)];
         static double[] At((double X, double Y) point, double z) => [point.X, point.Y, z];
@@ -691,8 +749,8 @@ public class HostSolidTests
         var element = Measure("Floor", floor);
         if (flat)
             Assert.Equal(new HostSolidSizes(400, 400, 208, 1, 1, 0), element.SolidSizes);
-        else
-            Assert.Null(element.SolidSizes);
+        else // only the volume of the body is kept, for the scene to decide on
+            Assert.Equal(new HostSolidSizes(null) { BodyVolume = 400 }, element.SolidSizes);
     }
 
     [Fact]
@@ -701,7 +759,7 @@ public class HostSolidTests
         var sloped = Box(10, 4, 1, volume: 40);
         sloped.Faces[1].OuterVertices![2][2] = 2;
         sloped.Faces[1].OuterVertices![3][2] = 2;
-        Assert.Null(Measure("Floor", sloped).SolidSizes);
+        Assert.Equal(new HostSolidSizes(null) { BodyVolume = 40 }, Measure("Floor", sloped).SolidSizes);
         var open = Box(10, 4, 1, volume: 40);
         open.BrepSolids![0].IsClosed = false;
         Assert.Null(Measure("Floor", open).SolidSizes);
@@ -1048,6 +1106,36 @@ public class HostSolidTests
 
         Assert.Equal(top, Text(BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP));
         Assert.Equal(bottom, Text(BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM));
+    }
+
+    [Theory]
+    [InlineData("Floor", false, 41d)]
+    // a cut may take a part of the height, and only floors were compared
+    [InlineData("Floor", true, null)]
+    [InlineData("Ceiling", false, null)]
+    public void UncutFloorWithACurvedSideHasTheAreaOfItsPrism(string recordClass, bool cut, double? area)
+    {
+        var body = Box(10, 4, 1, volume: 41);
+        (body.Faces[2].PlaneSurface, body.Faces[2].AnalyticCylinderAxis) = (false, [0, 0, 1]);
+        var sizes = Measure(recordClass, body, cutout: cut).SolidSizes!;
+        Assert.Equal(area, sizes.Area is double value ? Math.Round(value, 6) : null);
+    }
+
+    [Theory]
+    [InlineData(1d, 0d, true)]
+    // the body is higher than its layers: it is not level
+    [InlineData(0.5, 0d, false)]
+    [InlineData(1d, 3d, false)]
+    [InlineData(null, 0d, false)]
+    public void FloorWithoutCapQuantitiesKeepsItsBodyVolumeAndSpan(double? layers, double basePoint, bool span)
+    {
+        // a curved side that is no vertical cylinder leaves the slab unmeasured
+        var body = Box(10, 4, 1, volume: 39);
+        body.Faces[2].PlaneSurface = false;
+        var sizes = Measure("Floor", body, typeLayers: layers, basePoint: basePoint).SolidSizes!;
+        Assert.Null(sizes.Volume);
+        Assert.Equal(39, sizes.BodyVolume!.Value, 6);
+        Assert.Equal(span ? (1d, 0d) : null, sizes.LevelSpan);
     }
 
     private static Element Measure(string recordClass, GeometryData geometry, double width = 0, double? basePoint = 0,

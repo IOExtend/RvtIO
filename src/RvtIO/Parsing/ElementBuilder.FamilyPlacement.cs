@@ -39,6 +39,8 @@ internal static partial class ElementBuilder
             && StoredZero("1794:m_workPlaneBased") && StoredZero("1794:m_useOffsetPos")
             && StoredZero("1794:m_pConnectorManager"))
             element.InstanceIsUnanchored = references == 0;
+        element.MiddleElevationAtEnd = np.Fields.GetValueOrDefault("602:m_iEndReference") == 1;
+        element.InstanceHasNoConnectors = StoredZero("1794:m_pConnectorManager");
         if (np.Fields.TryGetValue("1773:m_inPlace", out int placed) && np.Fields.TryGetValue("1772:m_refTypeIds@0", out int hostType)
             && (placed != 0 || hostType == 0))
             element.UnhostedFamilyIsInPlace = placed != 0;

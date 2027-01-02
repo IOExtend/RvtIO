@@ -101,6 +101,8 @@ internal sealed partial class SceneParameters
                 && BuiltInText(element, parameter, isType, hasPhase, IsExact(parameter)) is not null))
             derived.RemoveAll(value => value.Id == freeHostOffset);
         bool hostIsWorkPlane = HostIsWorkPlane(element);
+        bool hostOnLevel = !hostIsWorkPlane && element.SerializedHostId is > 0 and var onPlane && PlaneDatum(onPlane) is int planeDatum
+            && LevelName(planeDatum) != null && derived.Exists(value => value.Id == (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM);
         // The host of a work plane as "Work Plane", and the place of that row; listed only where the element has no other.
         (int Index, string Name, string Text)? hostPlane = null;
         foreach (var parameter in parameters)
@@ -111,6 +113,8 @@ internal sealed partial class SceneParameters
             if (IsIfcParameter(parameter.Id) && parameter.Value is not string)
                 continue;
             if (!IsListed(element, parameter.Id, hasListedLevel) || Caption(parameter) is not { } caption) continue;
+            // A face based instance on a level names the level its "Host" and has no "Work Plane".
+            if (parameter.Id == (int)BuiltInParameter.SKETCH_PLANE_PARAM && hostOnLevel) continue;
             if (hostIsWorkPlane && parameter.Id == (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM)
             {
                 if (Label((int)BuiltInParameter.SKETCH_PLANE_PARAM) is { } plane && BuiltInText(element, parameter, isType, hasPhase, IsExact(parameter)) is { } host)
@@ -137,7 +141,8 @@ internal sealed partial class SceneParameters
         }
         foreach (var (id, caption, text) in derived)
             if ((caption ?? Label(id)) is { Length: > 0 } name) Add(id, name, text);
-        foreach (var (id, label, value) in IfcParameters(element))
+        // Revit lists only the name of a rebar container type.
+        foreach (var (id, label, value) in recordClass == "RebarContainerType" ? [] : IfcParameters(element))
         {
             if (writtenBuiltIns?.Contains(id) == true) continue;
             string text = id switch

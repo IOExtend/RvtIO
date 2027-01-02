@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Globalization;
+using RvtIO.BuiltIns;
 
 namespace RvtIO.Parsing;
 
@@ -247,6 +248,7 @@ internal static partial class RebarReader
         var trfs = Transforms(own);
         List<(IReadOnlyDictionary<long, int>, IReadOnlyList<double>)>? perBar = null;
         List<double[]>? barTrfs = null;
+        List<double>? barLengths = null;
         bool unplaced = false;
         List<double[]>? frame;
         if (varying < 0)
@@ -262,11 +264,15 @@ internal static partial class RebarReader
             var all = Transforms(tail)[Trailing];
             if (starts.Count != 2 * count || all.Count != count + 1) return null;
             perBar = [];
+            barLengths = [];
             for (int i = 0; i < count; i++)
             {
                 // the other parameters are built-in ones (negative ids), none of them a dimension of the shape
                 for (int k = starts[2 * i]; k < starts[2 * i + 1]; k++)
                     if (tail[k].Key == "std::pair< ElementId, ParamVectorIterator >.first" && tail[k].Integer >= 0) return null;
+                if (ParameterValues(tail.GetRange(starts[2 * i], starts[2 * i + 1] - starts[2 * i])) is var (otherIndex, otherDoubles)
+                    && otherIndex.TryGetValue((long)BuiltInParameter.REBAR_ELEM_LENGTH, out int stored))
+                    barLengths.Add(otherDoubles[stored]);
                 int from = starts[2 * i + 1], to = 2 * i + 2 < starts.Count ? starts[2 * i + 2] : tail.Count;
                 if (ParameterValues(tail.GetRange(from, to - from)) is not { } values) return null;
                 perBar.Add(values);
@@ -325,9 +331,26 @@ internal static partial class RebarReader
         return new PendingBar((int)barType, (int)shape, (int)hook0, (int)hook1, orient0, orient1, barLength,
             index, doubles, positions, included, frame[0], inAssembly, Stepped: stepped, PerBar: perBar)
         {
-            Values = ReadSetValues(caps),
+            Values = SetValuesOf(caps, own, index, doubles, perBar) with
+            {
+                // a length of every position gives those of the included bars
+                IncludedLengths = barLengths?.Count == count && included.Count == count
+                    ? barLengths.Where((_, i) => included[i] != 0).ToList() : null,
+            },
             Unplaced = unplaced,
         };
+    }
+
+    /// <summary>The set values of an instance. Bars of varying length that all store the shape parameters of the instance are
+    /// one length, which the set then lists.</summary>
+    private static RebarSetValues SetValuesOf(List<WideBlockWalker.Capture> caps, List<WideBlockWalker.Capture> own,
+        IReadOnlyDictionary<long, int> index, IReadOnlyList<double> doubles,
+        List<(IReadOnlyDictionary<long, int> Index, IReadOnlyList<double> Doubles)>? perBar)
+    {
+        var values = ReadSetValues(caps);
+        if (perBar == null || !perBar.TrueForAll(bar => bar.Index.Count == index.Count
+            && index.All(pair => bar.Index.TryGetValue(pair.Key, out int at) && bar.Doubles[at] == doubles[pair.Value]))) return values;
+        return values with { BarsAlike = true, Dimensions = ReadSetValues(own).Dimensions };
     }
 
     private static bool IsIdentity(double[] trf) =>

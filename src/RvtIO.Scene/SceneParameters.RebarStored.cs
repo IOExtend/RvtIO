@@ -93,9 +93,28 @@ internal sealed partial class SceneParameters
             yield return (SheetWidth, null, Number((width - minorStart - minorEnd) * 304.8, "mm"));
         if (Stored(RebarReader.SheetMass) is { } mass && length > 0 && width > 0)
             yield return (SheetMassPerArea, null, Number(mass / (length * width * Foot * Foot), "kg/m²"));
+        // compared in this release only
+        if (Release != 2022) yield break;
+        // The wires of one direction per length across them: the section of the type's wire over its spacing.
+        foreach (var (area, wire, spacing, layout) in new[]
+            { (MajorArea, RebarReader.MajorWireType, MajorSpacing, RebarReader.MajorLayoutPattern),
+              (MinorArea, RebarReader.MinorWireType, MinorSpacing, RebarReader.MinorLayoutPattern) })
+            // the one layout seen, whose wires stand at the spacing
+            if (StoredWhole(element.Id, layout) == 0 && Stored(spacing) is > 0 and double apart
+                && StoredWhole(element.Id, wire) is int type && StoredRebar(type, (int)BuiltInParameter.REBAR_BAR_DIAMETER) is { } diameter)
+                // feet of steel section per foot to cm² per metre
+                yield return (area, null, Number(Math.PI * diameter * diameter / 4 / apart * Foot * 10000, "cm²/m"));
+        // a sheet without a material of its own, the one case seen
+        if (StoredWhole(element.Id, (int)BuiltInParameter.MATERIAL_ID_PARAM) == -1)
+            yield return (PhysicalMaterialAsset, null, "Unassigned");
     }
 
-    private const int SheetLength = -1017608, SheetWidth = -1017615, SheetMassPerArea = -1017624;
+    private const int SheetLength = -1017608, SheetWidth = -1017615, SheetMassPerArea = -1017624, MajorSpacing = -1017613,
+        MinorSpacing = -1017620, MajorArea = -1017622, MinorArea = -1017623, PhysicalMaterialAsset = -1017602;
+
+    private int? StoredWhole(int element, int id) =>
+        _document.RawData.RebarStoredValues?.TryGetValue((uint)element, out var stored) == true
+            ? stored.FirstOrDefault(value => value.ParameterId == id).Value as int? : null;
 
     private double? StoredRebar(int element, int id) =>
         _document.RawData.RebarStoredValues?.TryGetValue((uint)element, out var stored) == true
