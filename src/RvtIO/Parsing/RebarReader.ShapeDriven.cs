@@ -294,11 +294,20 @@ internal static partial class RebarReader
             // the stored spacing signed by the set length for a fixed number with spacing (layout 3), else the set length over the gaps
             // (layout 4, a minimum clear spacing, stores a count and a set length and no spacing that applies: the bars are evenly spread over the set)
             // Revit 2022 and later store the flags of all positions (m_includedBars) instead of the two of the end bars
-            if (RealOf(caps, "RebarInstBase.m_endPar") is not double setLength || RealOf(caps, "RebarInstBase.m_maxSpacing") is not double spacing
-                || IntegerOf(caps, "RebarInstBase.m_layoutRule") is not long layout || count < 1 || layout is < 0 or > 4) return null;
-            double step = count == 1 ? 0 : layout == 3 ? Math.CopySign(spacing, setLength) : setLength / (count - 1);
-            double[] normal = [frame[0][2], frame[0][5], frame[0][8]];
-            positions = Enumerable.Range(0, (int)count).Select(k => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, k * step * normal[0], k * step * normal[1], k * step * normal[2] }).ToList();
+            if (IntegerOf(caps, "RebarInstBase.m_layoutRule") is not long layout || layout is < 0 or > 4) return null;
+            double? step = 0;
+            if (count > 1)
+            {
+                double? length = RealOf(caps, "RebarInstBase.m_endPar");
+                double? spacing = RealOf(caps, "RebarInstBase.m_maxSpacing");
+                step = length is not double setLength || !Model.Parameter.IsSetDouble(setLength) ? null
+                    : layout != 3 ? setLength / (count - 1)
+                    : spacing is double gap && Model.Parameter.IsSetDouble(gap) ? Math.CopySign(gap, setLength) : null;
+            }
+            // An unset layout distance is not a coordinate. Keep the set values without synthesizing its positions.
+            positions = step is double distance
+                ? Enumerable.Range(0, (int)count).Select(k => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1,
+                    k * distance * frame[0][2], k * distance * frame[0][5], k * distance * frame[0][8] }).ToList() : [];
             if (stepsWhenEmpty) included = IncludedFlags(caps);
             else
             {
@@ -310,9 +319,9 @@ internal static partial class RebarReader
             // a bar moved on its own does not stand at its step
             if (stepsWhenEmpty && trfs.GetValueOrDefault("m_individualBarsTrf") is { } moved && !moved.TrueForAll(IsIdentity)) return null;
             // the steps do not carry the placement of the varying bars: a bar moved by its own transform is kept for its values, not drawn
-            unplaced = barTrfs != null && !barTrfs.TrueForAll(IsIdentity);
+            unplaced = step == null || barTrfs != null && !barTrfs.TrueForAll(IsIdentity);
         }
-        if (stepped && included.Count != count || positions.Count != count || included.Count != 0 && included.Count != count) return null;
+        if (stepped && included.Count != count || !unplaced && positions.Count != count || included.Count != 0 && included.Count != count) return null;
         return new PendingBar((int)barType, (int)shape, (int)hook0, (int)hook1, orient0, orient1, barLength,
             index, doubles, positions, included, frame[0], inAssembly, Stepped: stepped, PerBar: perBar)
         {

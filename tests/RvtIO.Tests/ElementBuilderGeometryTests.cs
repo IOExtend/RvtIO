@@ -614,6 +614,385 @@ public class ElementBuilderGeometryTests
         Assert.Equal(firstNode < 0 ? [firstNode, secondNode] : [firstNode], geometry.Faces.Select(face => face.GeometryNode));
     }
 
+    // Two solids that touch along a whole face each have it, and it looks out of both: with one copy the other solid is open.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SolidsThatTouchAlongAWholeFaceEachKeepIt(bool placed)
+    {
+        // Three boxes in a row, the last one beside the repeat of its own cap that a second representation leaves.
+        static List<double[]> Cap(int x) => [[x, 0, 0], [x, 1, 0], [x, 1, 1], [x, 0, 1]];
+        var faces = new List<(List<double[]> Ring, double[] Normal, int Node)>();
+        foreach (int x in new[] { 0, 1, 2 })
+        {
+            faces.Add((Cap(x), [-1, 0, 0], x + 1));
+            faces.Add((Cap(x + 1), [1, 0, 0], x + 1));
+            faces.Add(([[x, 0, 0], [x + 1, 0, 0], [x + 1, 1, 0], [x, 1, 0]], [0, 0, -1], x + 1));
+            faces.Add(([[x, 0, 1], [x + 1, 0, 1], [x + 1, 1, 1], [x, 1, 1]], [0, 0, 1], x + 1));
+        }
+        faces.Add((Cap(3), [1, 0, 0], 4));
+        GeometryData geometry;
+        if (placed)
+        {
+            geometry = new GeometryData
+            {
+                Faces = [.. faces.Select(face => new GeoFace([0, 0, 0], face.Normal) { OuterVertices = face.Ring, GeometryNode = face.Node })],
+                BrepSolids = [.. Enumerable.Range(0, 3).Select(solid => new GeoBrepSolid { IsClosed = true, FaceIndices = Enumerable.Range(4 * solid, 4).ToList() })],
+            };
+            ElementBuilder.DeduplicateExactFaces(geometry);
+        }
+        else
+        {
+            geometry = ElementBuilder.BuildGeometryData(new GRepData
+            {
+                BoundingBox = [0, 0, 0, 3, 1, 1],
+                Faces = [.. faces.Select(face => new GRepFace { XVector = face.Normal, Vertices = face.Ring, GeometryNode = face.Node })],
+                Solids = [.. Enumerable.Range(0, 3).Select(solid => new GRepSolid { IsClosed = true, FaceIndices = Enumerable.Range(4 * solid, 4).ToList() })],
+            })!;
+        }
+
+        Assert.Equal([1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3], geometry.Faces.Select(face => face.GeometryNode));
+        Assert.Equal([1, 2, 3], geometry.BrepSolids!.Select(solid =>
+            Assert.Single(solid.FaceIndices.Select(index => geometry.Faces[index].GeometryNode).Distinct())));
+    }
+
+    [Fact]
+    public void AFacePlacedForItsAreaAloneIsMerged()
+    {
+        static GeoFace Face(int node) => new() { Normal = [], OuterVertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], GeometryNode = node };
+        var geometry = new GeometryData { Faces = [Face(1), Face(2)] };
+
+        ElementBuilder.DeduplicateExactFaces(geometry);
+
+        Assert.Single(geometry.Faces);
+    }
+
+    // Only what is drawn needs its own copy: a hidden or void face, or one of a curved surface, is merged as before.
+    [Theory]
+    [InlineData(5, "plain", 2)]
+    [InlineData(2, "plain", 1)]
+    [InlineData(5, "same way", 1)]
+    [InlineData(5, "curved", 1)]
+    [InlineData(5, "void", 1)]
+    public void AnOpposedFaceIsKeptOnlyForAnotherDrawnSolid(int node, string kind, int kept)
+    {
+        GRepFace Face(int of, double side) => new()
+        {
+            XVector = [0, 0, side], Vertices = [[0, 0, 0], [3, 0, 0], [3, 3, 0]], GeometryNode = of, CurvedSurface = kind == "curved",
+            // The style of a void form, whose faces are not filled.
+            RenderStyleId = kind == "void" && of == node ? -4000010 : null,
+            GInfoFlags = kind == "void" ? ProductRules.FaceActiveFlag | (of == node ? 0 : ProductRules.FaceFillFlag) : null,
+        };
+        var grep = new GRepData { BoundingBox = [0, 0, 0, 3, 3, 0], Faces = [Face(2, 1), Face(node, kind == "same way" ? 1 : -1)] };
+
+        Assert.Equal(kept, ElementBuilder.BuildGeometryData(grep)!.Faces.Count);
+    }
+
+    // Two unit boxes touch on x = 1, and a visibility-hidden copy of the left cap of the second one coincides with that cap. Whichever
+    // record comes first, the second box keeps its own cap with its own normal, so both sides of the interface are drawn.
+    [Theory]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, true)]
+    public void AHiddenTouchingCapKeepsItsOwnShell(bool placed, bool hiddenFirst, bool sameNode)
+    {
+        var faces = new List<(List<double[]> Ring, double[] Normal, int Node, bool Hidden)>();
+        void Box(double x0, int node)
+        {
+            double x1 = x0 + 1;
+            faces.Add(([[x0, 0, 0], [x0, 1, 0], [x0, 1, 1], [x0, 0, 1]], [-1, 0, 0], node, false));
+            faces.Add(([[x1, 0, 0], [x1, 1, 0], [x1, 1, 1], [x1, 0, 1]], [1, 0, 0], node, false));
+            faces.Add(([[x0, 0, 0], [x1, 0, 0], [x1, 1, 0], [x0, 1, 0]], [0, 0, -1], node, false));
+            faces.Add(([[x0, 0, 1], [x1, 0, 1], [x1, 1, 1], [x0, 1, 1]], [0, 0, 1], node, false));
+            faces.Add(([[x0, 0, 0], [x1, 0, 0], [x1, 0, 1], [x0, 0, 1]], [0, -1, 0], node, false));
+            faces.Add(([[x0, 1, 0], [x1, 1, 0], [x1, 1, 1], [x0, 1, 1]], [0, 1, 0], node, false));
+        }
+        Box(0, 1);
+        Box(1, 2);
+        List<double[]> hiddenRing = [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]];
+        var hidden = (hiddenRing, new double[] { -1, 0, 0 }, 2, true);
+        if (hiddenFirst) faces.Insert(0, hidden);
+        else faces.Add(hidden);
+        List<int> Solid(int node) => faces.Select((face, index) => (face, index))
+            .Where(item => item.face.Node == node).Select(item => item.index).ToList();
+        int Node(int node) => sameNode ? 1 : node;
+
+        GeometryData geometry;
+        if (placed)
+        {
+            geometry = new GeometryData
+            {
+                Faces = [.. faces.Select(face => new GeoFace([0, 0, 0], face.Normal)
+                {
+                    OuterVertices = face.Ring, GeometryNode = Node(face.Node), PlacedFromHidden = face.Hidden, PlaneSurface = true,
+                })],
+                BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = Solid(1) }, new GeoBrepSolid { IsClosed = true, FaceIndices = Solid(2) }],
+            };
+            ElementBuilder.DeduplicateExactFaces(geometry);
+        }
+        else
+        {
+            geometry = ElementBuilder.BuildGeometryData(new GRepData
+            {
+                BoundingBox = [0, 0, 0, 2, 1, 1],
+                Faces = [.. faces.Select(face => new GRepFace
+                {
+                    XVector = face.Normal, Vertices = face.Ring, GeometryNode = Node(face.Node), PlaneSurface = true,
+                    GInfoFlags = face.Hidden ? ProductRules.FaceActiveFlag | 0xE0u : null,
+                })],
+                Solids = [new GRepSolid { IsClosed = true, FaceIndices = Solid(1) }, new GRepSolid { IsClosed = true, FaceIndices = Solid(2) }],
+            })!;
+        }
+
+        var (volume, plusX, minusX) = MeasureFaces(geometry.Faces);
+        Assert.Equal(2, plusX);
+        Assert.Equal(2, minusX);
+        Assert.Equal(2.0, volume, 9);
+        Assert.Equal(12, geometry.Faces.Count);
+        Assert.Equal(2, geometry.BrepSolids!.Count);
+        foreach (var (solid, shell) in geometry.BrepSolids.Select((solid, shell) => (solid, shell)))
+        {
+            var boundary = solid.FaceIndices.Select(index => geometry.Faces[index]).ToArray();
+            Assert.Equal(6, boundary.Length);
+            var cap = Assert.Single(boundary, face => face.OuterVertices is { } ring && ring.All(vertex => vertex[0] == 1));
+            Assert.Equal(shell == 0 ? 1 : -1, cap.DisplayFace.Normal[0]);
+
+            static (double, double, double) Point(double[] p) => (p[0], p[1], p[2]);
+            var edges = boundary.Select(face => Assert.IsType<List<double[]>>(face.OuterVertices)).SelectMany(ring => ring.Select((p, i) =>
+            {
+                var a = Point(p);
+                var b = Point(ring[(i + 1) % ring.Count]);
+                return a.CompareTo(b) < 0 ? (a, b) : (b, a);
+            })).GroupBy(edge => edge).ToArray();
+            Assert.Equal(12, edges.Length);
+            Assert.All(edges, edge => Assert.Equal(2, edge.Count()));
+        }
+        Assert.Equal(2.0, SolidQuantities.OfAllSolids(geometry)!.Value.Volume, 9);
+    }
+
+    // The symbol's own build keeps a hidden copy of its left cap as the boundary and draws it with the live record. Placed beside
+    // the element's box, that cap is still the other side of the shared face.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ATouchingCapOfAPlacedSymbolStaysBesideItsHiddenCopy(bool hiddenFirst)
+    {
+        static GRepFace Read((List<double[]> Ring, double[] Normal) face, uint? flags = null) =>
+            new() { XVector = face.Normal, Vertices = face.Ring, GeometryNode = 1, GInfoFlags = flags };
+        var box = UnitBox(0);
+        var records = box.Select(face => Read(face)).ToList();
+        records.Insert(hiddenFirst ? 0 : records.Count, Read(box[0], ProductRules.FaceActiveFlag | 0xE0u));
+        int first = hiddenFirst ? 1 : 0;
+        GeometryData Build(List<GRepFace> faces, int start) => ElementBuilder.BuildGeometryData(new GRepData
+        {
+            BoundingBox = [0, 0, 0, 1, 1, 1],
+            Faces = faces,
+            Solids = [new GRepSolid { IsClosed = true, FaceIndices = Enumerable.Range(start, 6).ToList() }],
+        })!;
+
+        var element = Build(box.Select(face => Read(face)).ToList(), 0);
+        var symbol = Build(records, first);
+        ElementBuilder.AppendPlacedGeometry(element,
+            ElementBuilder.TransformGeometry(symbol, [1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0])!);
+        ElementBuilder.DeduplicateExactFaces(element);
+
+        var (volume, plusX, minusX) = MeasureFaces(element.Faces);
+        Assert.Equal(2, plusX);
+        Assert.Equal(2, minusX);
+        Assert.Equal(2.0, volume, 9);
+        Assert.Equal([6, 6], element.BrepSolids!.Select(solid => solid.FaceIndices.Count));
+    }
+
+    // The reader takes the Geometry node of a face apart from the solids it builds from the edges, so two touching solids can be of
+    // one node. Repeats of both caps follow the boxes.
+    [Theory]
+    [InlineData(1, "two solids", 12)]
+    [InlineData(0, "two solids", 12)]
+    [InlineData(1, "loose copy first", 12)]
+    [InlineData(1, "hidden copy first", 12)]
+    [InlineData(1, "one solid", 11)]
+    [InlineData(1, "no solids", 11)]
+    public void TouchingSolidsOfOneNodeEachKeepTheirCap(int node, string kind, int kept)
+    {
+        var boxes = UnitBox(0).Concat(UnitBox(1)).ToList();
+        var faces = boxes.Select(face => (face.Ring, face.Normal, Hidden: false)).ToList();
+        faces.Add((boxes[1].Ring, boxes[1].Normal, false));
+        faces.Add((boxes[6].Ring, boxes[6].Normal, false));
+        int first = kind is "loose copy first" or "hidden copy first" ? 1 : 0;
+        if (kind == "loose copy first") faces.Insert(0, (boxes[1].Ring, boxes[1].Normal, false));
+        if (kind == "hidden copy first") faces.Insert(0, (boxes[6].Ring, boxes[6].Normal, true));
+        List<int> left = Enumerable.Range(first, 6).ToList(), right = Enumerable.Range(first + 6, 6).ToList();
+        if (kind == "hidden copy first") right.Add(0);
+        List<List<int>> solids = kind switch { "no solids" => [], "one solid" => [[.. left, .. right]], _ => [left, right] };
+
+        var placed = new GeometryData
+        {
+            Faces = [.. faces.Select(face => new GeoFace([0, 0, 0], face.Normal)
+            {
+                OuterVertices = face.Ring, GeometryNode = node, PlacedFromHidden = face.Hidden,
+            })],
+            BrepSolids = [.. solids.Select(solid => new GeoBrepSolid { IsClosed = true, FaceIndices = [.. solid] })],
+        };
+        ElementBuilder.DeduplicateExactFaces(placed);
+        var read = ElementBuilder.BuildGeometryData(new GRepData
+        {
+            BoundingBox = [0, 0, 0, 2, 1, 1],
+            Faces = [.. faces.Select(face => new GRepFace
+            {
+                XVector = face.Normal, Vertices = face.Ring, GeometryNode = node,
+                GInfoFlags = face.Hidden ? ProductRules.FaceActiveFlag | 0xE0u : null,
+            })],
+            Solids = [.. solids.Select(solid => new GRepSolid { IsClosed = true, FaceIndices = solid })],
+        })!;
+
+        foreach (var geometry in new[] { placed, read })
+        {
+            Assert.Equal(kept, geometry.Faces.Count);
+            if (kept != 12) continue;
+            var (volume, plusX, minusX) = MeasureFaces(geometry.Faces);
+            Assert.Equal(2, plusX);
+            Assert.Equal(2, minusX);
+            Assert.Equal(2.0, volume, 9);
+        }
+    }
+
+    // A same-facing control exercises ordinary deduplication with the same shell membership.
+    [Theory]
+    [InlineData(false, "curved")]
+    [InlineData(true, "curved")]
+    [InlineData(false, "same solid")]
+    [InlineData(true, "same solid")]
+    [InlineData(false, "different node")]
+    [InlineData(true, "different node")]
+    public void ALateRepeatDoesNotTrackUnrelatedShellFaces(bool placed, string kind)
+    {
+        const int boxes = 1_000;
+        var faces = Enumerable.Range(0, boxes).SelectMany(box => UnitBox(2 * box)).ToList();
+        var cap = faces[^6];
+        // An earlier duplicate makes the late candidate's kept index differ from its source index.
+        faces.Insert(1, faces[0]);
+        var control = Prepare(opposite: false);
+        var repeat = Prepare(opposite: true);
+
+        Run(Prepare(opposite: false));
+        Run(Prepare(opposite: true));
+        long ordinary = Measure(control, boxes * 6);
+        long opposed = Measure(repeat, boxes * 6 + (kind == "different node" ? 1 : 0));
+        Assert.True(opposed <= ordinary + 128_000, $"Late opposed repeat: {opposed:N0} bytes; same-facing control: {ordinary:N0} bytes.");
+
+        (GRepData? Block, GeometryData? Placed) Prepare(bool opposite)
+        {
+            var normal = opposite ? new double[] { 1, 0, 0 } : cap.Normal;
+            int node = kind == "different node" ? 2 : 1;
+            bool curved = kind == "curved";
+            List<int> Indices(int box) => box switch
+            {
+                0 => Enumerable.Range(0, 7).ToList(),
+                boxes - 1 => [.. Enumerable.Range(6 * box + 1, 6), faces.Count],
+                _ => Enumerable.Range(6 * box + 1, 6).ToList(),
+            };
+            if (placed)
+                return (null, new GeometryData
+                {
+                    Faces = [.. faces.Select(face => new GeoFace([0, 0, 0], face.Normal) { OuterVertices = face.Ring, GeometryNode = 1 }),
+                        new GeoFace([0, 0, 0], normal) { OuterVertices = cap.Ring, GeometryNode = node, CurvedSurface = curved }],
+                    BrepSolids = [.. Enumerable.Range(0, boxes).Select(box => new GeoBrepSolid { IsClosed = true, FaceIndices = [.. Indices(box)] })],
+                });
+            return (new GRepData
+            {
+                BoundingBox = [0, 0, 0, 2 * boxes, 1, 1],
+                Faces = [.. faces.Select(face => new GRepFace { XVector = face.Normal, Vertices = face.Ring, GeometryNode = 1 }),
+                    new GRepFace { XVector = normal, Vertices = cap.Ring, GeometryNode = node, CurvedSurface = curved }],
+                Solids = [.. Enumerable.Range(0, boxes).Select(box => new GRepSolid { IsClosed = true, FaceIndices = Indices(box) })],
+            }, null);
+        }
+
+        static GeometryData Run((GRepData? Block, GeometryData? Placed) input)
+        {
+            if (input.Block != null) return ElementBuilder.BuildGeometryData(input.Block)!;
+            ElementBuilder.DeduplicateExactFaces(input.Placed!);
+            return input.Placed!;
+        }
+
+        static long Measure((GRepData? Block, GeometryData? Placed) input, int expectedFaces)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var result = Run(input);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(expectedFaces, result.Faces.Count);
+            Assert.Equal(boxes, result.BrepSolids!.Count);
+            return bytes;
+        }
+    }
+
+    // The faces of the unit box from x0 along X, the caps on the planes x0 and x0 + 1 first.
+    private static List<(List<double[]> Ring, double[] Normal)> UnitBox(double x0)
+    {
+        double x1 = x0 + 1;
+        return
+        [
+            ([[x0, 0, 0], [x0, 1, 0], [x0, 1, 1], [x0, 0, 1]], [-1, 0, 0]),
+            ([[x1, 0, 0], [x1, 1, 0], [x1, 1, 1], [x1, 0, 1]], [1, 0, 0]),
+            ([[x0, 0, 0], [x1, 0, 0], [x1, 1, 0], [x0, 1, 0]], [0, 0, -1]),
+            ([[x0, 0, 1], [x1, 0, 1], [x1, 1, 1], [x0, 1, 1]], [0, 0, 1]),
+            ([[x0, 0, 0], [x1, 0, 0], [x1, 0, 1], [x0, 0, 1]], [0, -1, 0]),
+            ([[x0, 1, 0], [x1, 1, 0], [x1, 1, 1], [x0, 1, 1]], [0, 1, 0]),
+        ];
+    }
+
+    // A curved patch keeps its flag through placement, so two coincident patches that look opposite ways still merge as before.
+    [Fact]
+    public void ACurvedPatchStaysCurvedThroughPlacement()
+    {
+        static GeoFace Patch(int node, double[] normal) => new([0, 0, 0], normal)
+        {
+            OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], GeometryNode = node, CurvedSurface = true,
+        };
+        var symbol = new GeometryData { Faces = [Patch(1, [0, 0, 1]), Patch(2, [0, 0, -1])] };
+        var placed = ElementBuilder.TransformGeometry(symbol, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])!;
+        var target = new GeometryData();
+        ElementBuilder.AppendPlacedGeometry(target, placed);
+        Assert.All(target.Faces, face => Assert.True(face.CurvedSurface));
+        ElementBuilder.DeduplicateExactFaces(target);
+
+        Assert.Single(target.Faces);
+        var (meshes, failed) = RvtIO.Meshes.ElementMeshes.Triangulate(target.Faces, _ => 0);
+        Assert.Equal(0, failed);
+        Assert.Equal(2, meshes.Sum(mesh => mesh.Indices.Length / 3));
+    }
+
+    // The signed volume of the triangles, and how many triangles of the plane x = 1 face +X and -X.
+    private static (double Volume, int PlusX, int MinusX) MeasureFaces(IReadOnlyList<GeoFace> faces)
+    {
+        var (meshes, failed) = RvtIO.Meshes.ElementMeshes.Triangulate(faces, _ => 0);
+        Assert.Equal(0, failed);
+        double volume = 0;
+        int plusX = 0, minusX = 0;
+        foreach (var mesh in meshes)
+        {
+            double[] At(int vertex) => [mesh.Positions[3 * vertex], mesh.Positions[3 * vertex + 1], mesh.Positions[3 * vertex + 2]];
+            for (int t = 0; t < mesh.Indices.Length; t += 3)
+            {
+                int a = mesh.Indices[t], b = mesh.Indices[t + 1], c = mesh.Indices[t + 2];
+                var pa = At(a);
+                var pb = At(b);
+                var pc = At(c);
+                volume += (pa[0] * (pb[1] * pc[2] - pb[2] * pc[1]) + pa[1] * (pb[2] * pc[0] - pb[0] * pc[2])
+                    + pa[2] * (pb[0] * pc[1] - pb[1] * pc[0])) / 6;
+                if (pa[0] != 1 || pb[0] != 1 || pc[0] != 1) continue;
+                double nx = mesh.Normals[3 * a];
+                if (nx > 0) plusX++;
+                else if (nx < 0) minusX++;
+            }
+        }
+        return (volume, plusX, minusX);
+    }
+
     // A curtain wall keeps an unfilled box where its body was, which no view draws.
     [Theory]
     [InlineData(0x000880E4u)]

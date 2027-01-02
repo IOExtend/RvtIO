@@ -40,8 +40,8 @@ public class ReinforcementRecordTests
             new(SchemaNumber, "std::pair< ElementId, std::pair< SubelementId, int > >", 0, 0, [Id("first"), Field("second", 14, 0, PartNumber)], []),
             new(Member, "RebarInSystem", ElementBase, 1, [Field("m_key", 14, 0, MemberKey), Id("m_systemId"), Field("m_number", 14, 0, SchemaNumber)], []),
             new(Numbering, "NumberingSchema", ElementBase, 1, [Field("m_minimumNumberOfDigits", 4), Id("m_numberingParameterId")], []),
-            new(HeldElement, "HeldElement", 0, 1, [Id("m_elemId")], []),
-            new(Area, "FabricArea", ElementBase, 1, [Field("m_held", 14, 0, HeldElement), Id("m_hostId"), Id("m_fabricSheetTypeId"), Field("m_lapSplicePosition", 4),
+            new(HeldElement, "HeldElement", 0, 1, [Id("m_elemId"), Field("m_elemDeleted", 1)], []),
+            new(Area, "FabricArea", ElementBase, 1, [Field("m_held", 14, 0x50, HeldElement), Id("m_hostId"), Id("m_fabricSheetTypeId"), Field("m_lapSplicePosition", 4),
                 Field("m_majorLapSpliceLength", 7), Field("m_minorLapSpliceLength", 7), Field("m_coverOffset", 7)], []),
             new(Sheet, "FabricSheet", ElementBase, 1, [Id("m_sheetTypeId")], []),
             new(SheetType, "FabricSheetType", ElementBase, 1, [Field("m_overallLength", 7), Field("m_userEnteredSheetMass", 7), Field("m_isSheetMassCalculated", 1),
@@ -209,13 +209,18 @@ public class ReinforcementRecordTests
         Assert.Equal(rounding, set.OwnRounding);
     }
 
-    private static byte[][] FabricWithSheet(byte calculated = 0) =>
-    [
+    private static byte[] FabricArea(int host, double cover, params (long Sheet, bool Deleted)[] sheets) =>
         Element(Area, w =>
         {
-            foreach (long id in new long[] { 2, Host, 3 }) w.Write(id);
-            w.Write(1); foreach (double length in new[] { 1.0, 2.0, 0.5 }) w.Write(length);
-        }),
+            w.Write(sheets.Length);
+            foreach (var (sheet, deleted) in sheets) { w.Write(sheet); w.Write(deleted); }
+            w.Write((long)host); w.Write(3L);
+            w.Write(1); w.Write(1.0); w.Write(2.0); w.Write(cover);
+        });
+
+    private static byte[][] FabricWithSheet(byte calculated = 0) =>
+    [
+        FabricArea(Host, 0.5, (2, false)),
         Element(Sheet, w => w.Write(3L)),
         Element(SheetType, w => { w.Write(20.0); w.Write(56.8); w.Write(calculated); w.Write(16); w.Write(-1L); }),
     ];
@@ -240,6 +245,61 @@ public class ReinforcementRecordTests
     [Fact]
     public void ACalculatedSheetMassIsNotTheEnteredOne() =>
         Assert.DoesNotContain(Read(true, FabricWithSheet(calculated: 1)).StoredValues[3], value => value.ParameterId == RebarReader.SheetMass);
+
+    [Theory]
+    [InlineData(-1, "RebarBarType", false)]
+    [InlineData(-1, "FabricSheetType", false)]
+    [InlineData(null, "RebarBarType", false)]
+    [InlineData(null, "FabricSheetType", true)]
+    [InlineData(99, "FabricSheetType", false)]
+    [InlineData(3, "FabricSheetType", true)]
+    [InlineData(3, "RebarBarType", false)]
+    public void ASceneFabricSheetUsesOnlyItsStoredTypeOrAValidFallback(int? storedId, string targetClass, bool hasType)
+    {
+        var sheet = new Element { Id = 2, NativeRootClassName = "FabricSheet" };
+        sheet.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.ELEM_TYPE_PARAM, "ELEM_TYPE_PARAM", StorageType.ElementId, 3));
+        if (storedId is int id)
+        {
+            var data = Read(true, FabricWithSheet()[0], Element(Sheet, w => w.Write((long)id)), FabricWithSheet()[2]);
+            sheet.SceneReinforcement = data.Scene.GetValueOrDefault(2u);
+        }
+        var type = new Element { Id = 3, NativeRootClassName = targetClass, Name = "Mesh type" };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, type], Metadata = new() { RevitVersion = "2022" },
+            RebarStoredValues = new Dictionary<uint, IReadOnlyList<StoredRebarValue>>
+            {
+                [3] = [new((int)BuiltInParameter.ALL_MODEL_TYPE_COMMENTS, StorageType.String, "Stored comment")],
+            },
+        });
+        var meshes = RvtIO.Meshes.ElementMeshes.Extract(document, new() { IncludeReinforcementMeshes = true });
+        var scene = RvtIO.Scene.RvtSceneReader.Read(document, meshes, new() { ModelKey = "m" }).Document;
+        var reopened = IOScene.SceneJson.Read(IOScene.SceneJson.Write(scene));
+        var plottedSheet = Assert.Single(reopened.Elements, element => element.Id == sheet.Id);
+        Assert.Equal(hasType ? type.Name : string.Empty, plottedSheet.TypeName);
+        var typeSets = reopened.PropertySets.Where(set => set.Key == "revit:type" && plottedSheet.PropertySetIds.Contains(set.Id));
+        if (hasType) Assert.Contains(Assert.Single(typeSets).Properties, property => property.Value.Text == "Stored comment");
+        else Assert.Empty(typeSets);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, false, true, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(false, false, true, false)]
+    [InlineData(true, true, false, false)]
+    public void ASheetInheritsOnlyFromItsUniqueLiveArea(bool firstDeleted, bool secondDeleted, bool reverse, bool inherits)
+    {
+        var first = FabricArea(Host, 0.5, (2, firstDeleted), (7, false));
+        var second = FabricArea(Host + 1, 0.25, (7, true), (2, secondDeleted), (2, secondDeleted));
+        var blocks = FabricWithSheet();
+        var data = Read(true, reverse ? second : first, blocks[1], blocks[2], reverse ? first : second);
+
+        Assert.Equal(3, data.Scene[2].SheetTypeId);
+        Assert.Equal(inherits ? 0.25 : (double?)null, data.Scene[2].FabricArea?.CoverOffset);
+        Assert.Equal(inherits ? [Host + 1] : Array.Empty<int>(), data.StoredValues[2]
+            .Where(value => value.ParameterId == (int)BuiltInParameter.HOST_ID_PARAM).Select(value => (int)value.Value));
+    }
 
     [Fact]
     public void NothingOfThisIsReadWithoutTheSceneTables()

@@ -59,6 +59,30 @@ public class SceneReinforcementTests
         Assert.Equal([0.0, 2.0], bar.Bars.Select(b => b[0].Origin[2]));
     }
 
+    [Theory]
+    [InlineData(2, 1e30, 1, 3, null)]
+    [InlineData(3, 2, 1e30, 3, null)]
+    [InlineData(3, -1e30, 1, 3, null)]
+    [InlineData(2, 2, 1e30, 3, 2.0)]
+    [InlineData(3, -2, 0.5, 3, -1.0)]
+    [InlineData(0, 1e30, 1e30, 1, 0.0)]
+    public void ASceneSynthesizesStepsOnlyFromTheValuesTheLayoutNeeds(int layout, double length, double spacing, int count, double? lastZ)
+    {
+        var caps = Held();
+        caps[caps.FindIndex(c => c.Key == "RebarInstBase.m_endPar")] = Real("RebarInstBase.m_endPar", length);
+        caps[caps.FindIndex(c => c.Key == "RebarInstBase.m_maxSpacing")] = Real("RebarInstBase.m_maxSpacing", spacing);
+        caps[caps.FindIndex(c => c.Key == "RebarInstBase.m_layoutRule")] = Int("RebarInstBase.m_layoutRule", layout);
+        caps[caps.FindIndex(c => c.Key == "RebarInstBase.m_numberOfBarPositions")] = Int("RebarInstBase.m_numberOfBarPositions", count);
+        if (count == 1) caps.RemoveAll(c => c.Key.EndsWith("m_includedBars@1", StringComparison.Ordinal) || c.Key.EndsWith("m_includedBars@2", StringComparison.Ordinal));
+
+        var pending = RebarReader.ReadHeld(caps, stepsWhenEmpty: true)[(0, 1)];
+        Assert.Equal(layout, pending.Values!.LayoutRule);
+        Assert.Equal(2, pending.BarLength);
+        var bars = RebarReader.SolveShapeDriven(pending, Straight, [], Kind0, 0.1);
+        if (lastZ.HasValue) Assert.Equal(lastZ.Value, bars!.Bars[^1][0].Origin[2]);
+        else Assert.Null(bars);
+    }
+
     [Fact]
     public void HeldInstanceIsLeftOutWhenABarWasMovedOrTheStepsWereNotAskedFor()
     {

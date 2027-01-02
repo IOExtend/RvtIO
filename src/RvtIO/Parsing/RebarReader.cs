@@ -168,7 +168,6 @@ internal static partial class RebarReader
             "RebarSystem" => field.Name is "m_additionalTopCoverOffset" or "m_additionalBottomCoverOffset" or "m_ruleType",
             "FabricSheet" => field.Name == "m_sheetTypeId",
             "FabricSheetType" => field.Type != 14 || field.Name is "m_sheetMaterial" or "m_majorDirectionWireType" or "m_minorDirectionWireType",
-            "HeldElement" => field.Name == "m_elemId",
             "NumberingPartitionDataCell" => field.Name == "m_numberingPartition",
             NumberOfSchema => field.Name == "first",
             "SubelementId" => field.Name is "m_elementId" or "m_subelementKeyValue",
@@ -221,7 +220,7 @@ internal static partial class RebarReader
     }
 
     internal static WideBlockWalker CreateWalker(SchemaDocument schema, ElementIdMap? ids = null, bool parameterStores = false) =>
-        new(schema, Key, parameterStores ? ["ClassificationEntry", .. WideNativeParams.StoreRowClasses] : ["ClassificationEntry"],
+        new(schema, Key, parameterStores ? ["ClassificationEntry", "HeldElement", .. WideNativeParams.StoreRowClasses] : ["ClassificationEntry"],
             captureRootPointers: true, ids: ids);
 
     /// <summary>The entries of an assembly code table. Copies or tables that give a code different descriptions
@@ -472,6 +471,7 @@ internal static partial class RebarReader
         var sceneHeld = new Dictionary<(uint System, int Layer, int Index), PendingBar>();
         var heldCounts = new Dictionary<(uint System, int Layer), int>();
         var fabricArea = readSceneTables ? schema.ByName("FabricArea")?.Id : null;
+        var heldElement = readSceneTables ? schema.ByName("HeldElement")?.Id : null;
         var fabricSheet = readSceneTables ? schema.ByName("FabricSheet")?.Id : null;
         var fabricSheetType = readSceneTables ? schema.ByName("FabricSheetType")?.Id : null;
         var numbering = readSceneTables ? schema.ByName("NumberingSchema")?.Id : null;
@@ -547,8 +547,14 @@ internal static partial class RebarReader
                 var areaQueue = ByQueue(area);
                 Keep(id, area, areaQueue, isBarType: false);
                 if (ReadFabricArea(areaQueue.GetValueOrDefault(-1)) is { } values) reinforcement.Scene.TryAdd(id, new(FabricArea: values));
-                foreach (var sheet in area.Captures)
-                    if (sheet.Key == "HeldElement.m_elemId" && sheet.Integer is > 0 and <= int.MaxValue) areaOfSheet.TryAdd((uint)sheet.Integer, id);
+                foreach (var (classId, _, entry) in area.Records)
+                {
+                    if (classId != heldElement || entry.GetValueOrDefault("m_elemDeleted") is not 0L
+                        || entry.GetValueOrDefault("m_elemId") is not (long sheet and > 0 and <= int.MaxValue)) continue;
+                    // Distinct live areas make the owner unknown, regardless of record order.
+                    uint sheetId = (uint)sheet;
+                    if (!areaOfSheet.TryAdd(sheetId, id) && areaOfSheet[sheetId] != id) areaOfSheet[sheetId] = 0;
+                }
                 return;
             }
             if (cls == fabricSheet)
@@ -557,7 +563,7 @@ internal static partial class RebarReader
                 if (!sheet.RootRead) return;
                 var sheetQueue = ByQueue(sheet);
                 Keep(id, sheet, sheetQueue, isBarType: false);
-                if (IntegerOf(sheetQueue.GetValueOrDefault(-1), "FabricSheet.m_sheetTypeId") is > 0 and <= int.MaxValue and long sheetType)
+                if (IntegerOf(sheetQueue.GetValueOrDefault(-1), "FabricSheet.m_sheetTypeId") is (-1 or (> 0 and <= int.MaxValue)) and long sheetType)
                     reinforcement.Scene.TryAdd(id, new(SheetTypeId: (int)sheetType));
                 return;
             }
@@ -897,7 +903,11 @@ internal static partial class RebarReader
             // a held instance that names another member is not this member's
             var cutBar = sceneHeld.TryGetValue(((uint)systemId, layerIndex, index), out var heldCut) && HeldBy(heldCut, id) ? heldCut : null;
             if (CutMemberBars(layer, heldCounts.GetValueOrDefault(((uint)systemId, layerIndex)), cutBar != null ? Solve(cutBar) : null) is { } cutBars)
-                sceneBars.TryAdd(id, cutBars with { SystemId = systemId, ShapeName = null, InAssembly = inAssembly, OnlyBarOfSystem = only });
+                sceneBars.TryAdd(id, cutBars with
+                {
+                    SystemId = systemId, ShapeName = null, InAssembly = inAssembly, OnlyBarOfSystem = only,
+                    SetValues = cutBar is { Unplaced: true } ? cutBar.Values : cutBars.SetValues,
+                });
             // the cut instances of the layer are the ones exported; the uncut instances are those of a layer nothing cut
             var cut = layer.Cuts != null && index >= 0 && index < layer.Cuts.Count && diameters.TryGetValue(layer.BarTypeId, out var barDiameters)
                 ? CutBars(layer.Lines, layer.Cuts[index], barDiameters.Model / 2) : null;
@@ -946,11 +956,11 @@ internal static partial class RebarReader
                 Model.StorageType.String, number.Number.ToString("D" + numberings[number.Schema].Digits, CultureInfo.InvariantCulture))));
         // a bar of an area reinforcement and a sheet of a fabric area have the host of the whole, and a bar its partition
         if (readSceneTables)
-            foreach (var (id, whole) in members.Select(pair => (pair.Key, (uint)pair.Value.System)).Concat(areaOfSheet.Select(pair => (pair.Key, pair.Value))))
+            foreach (var (id, whole) in members.Select(pair => (pair.Key, (uint)pair.Value.System)).Concat(areaOfSheet.Where(pair => pair.Value != 0).Select(pair => (pair.Key, pair.Value))))
                 Append(id, (reinforcement.StoredValues.GetValueOrDefault(whole) ?? []).Where(value => value.ParameterId == (int)BuiltInParameter.HOST_ID_PARAM
                     || value.ParameterId == (int)BuiltInParameter.NUMBER_PARTITION_PARAM));
         foreach (var (id, area) in areaOfSheet)
-            if (reinforcement.Scene.TryGetValue(id, out var sheet) && reinforcement.Scene.TryGetValue(area, out var whole))
+            if (area != 0 && reinforcement.Scene.TryGetValue(id, out var sheet) && reinforcement.Scene.TryGetValue(area, out var whole))
                 reinforcement.Scene[id] = sheet with { FabricArea = whole.FabricArea };
         foreach (var (id, data) in joists.ToList())
             joists[id] = data with { TypeName = joistTypeNames.GetValueOrDefault(data.TypeId) };
