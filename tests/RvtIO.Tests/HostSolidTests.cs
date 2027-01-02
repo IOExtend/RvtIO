@@ -215,12 +215,10 @@ public class HostSolidTests
     [InlineData(false, true, null)] // a tilted face
     public void SteppedWallHasTheAreaOfItsLargerSideWithoutAnOpeningOrTilt(bool opening, bool tilted, double? expected)
     {
-        var wall = Box(10, 1, 8, volume: 80);
-        // a third plane between the two sides
-        wall.Faces.Add(new GeoFace { PlaneSurface = true, OuterVertices = [[0, 0.5, 0], [10, 0.5, 0], [10, 0.5, 1], [0, 0.5, 1]] });
+        var wall = SteppedWall(bothSides: false);
         if (opening) wall.Faces[2].InnerVertices = [[[4, 0, 2], [6, 0, 2], [6, 0, 3], [4, 0, 3]]];
-        if (tilted) wall.Faces.Add(new GeoFace { PlaneSurface = true, OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 0.5, 0.1], [0, 0.5, 0.1]] });
-        wall.BrepSolids![0].FaceIndices = Enumerable.Range(0, wall.Faces.Count).ToList();
+        if (tilted)
+            foreach (var point in wall.Faces.SelectMany(face => face.OuterVertices!)) point[2] += 0.1 * point[0];
         double? area = Measure("SWall", wall, width: 1, hasDriveLine: true).SolidSizes!.Area;
         Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
     }
@@ -230,12 +228,44 @@ public class HostSolidTests
     [InlineData(null, null)] // the cuts were not read
     public void SteppedWallWithUnequalSidesNeedsItsCuts(bool? cutout, double? expected)
     {
-        var wall = Box(10, 1, 8, volume: 78);
-        wall.Faces[4].OuterVertices = [[9, 1, 0], [0, 1, 0], [0, 1, 8], [9, 1, 8]];
-        wall.Faces.Add(new GeoFace { PlaneSurface = true, OuterVertices = [[0, 0.5, 0], [10, 0.5, 0], [10, 0.5, 1], [0, 0.5, 1]] });
-        wall.BrepSolids![0].FaceIndices = Enumerable.Range(0, wall.Faces.Count).ToList();
+        var wall = SteppedWall(bothSides: false);
         double? area = Measure("SWall", wall, width: 1, cutout: cutout, hasDriveLine: true).SolidSizes!.Area;
         Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
+    }
+
+    [Theory]
+    [InlineData(false, 80d)]
+    [InlineData(true, null)]
+    public void SteppedWallAreaNeedsOneCompleteExtremeSide(bool bothSides, double? expected)
+    {
+        var wall = Measure("SWall", SteppedWall(bothSides), width: 1, hasDriveLine: true, cutout: true);
+        Assert.Equal(expected, wall.SolidSizes!.Area);
+        Assert.Equal(bothSides ? 60 : 70, wall.SolidSizes.Volume!.Value, 6);
+    }
+
+    private static GeometryData SteppedWall(bool bothSides)
+    {
+        // Each recess occupies half the run. With opposite recesses, neither extreme contains more than half a side.
+        (double X, double Y)[] outline = bothSides
+            ? [(0, 0.25), (5, 0.25), (5, 0), (10, 0), (10, 0.75), (5, 0.75), (5, 1), (0, 1)]
+            : [(0, 0), (10, 0), (10, 0.75), (5, 0.75), (5, 1), (0, 1)];
+        static double[] At((double X, double Y) point, double z) => [point.X, point.Y, z];
+        var faces = new List<GeoFace>();
+        void Face(List<double[]> loop) => faces.Add(new() { PlaneSurface = true, OuterVertices = loop });
+        Face(outline.Select(point => At(point, 0)).Reverse().ToList());
+        Face(outline.Select(point => At(point, 8)).ToList());
+        for (int i = 0; i < outline.Length; i++)
+        {
+            var a = outline[i];
+            var b = outline[(i + 1) % outline.Length];
+            Face([At(a, 0), At(b, 0), At(b, 8), At(a, 8)]);
+        }
+        return new()
+        {
+            Faces = faces,
+            BrepSolids = [new() { IsClosed = true, FaceIndices = Enumerable.Range(0, faces.Count).ToList() }],
+            NodeMeasures = [new MeshNodeMeasure(0, 0, bothSides ? 60 : 70)],
+        };
     }
 
     [Theory]
@@ -244,13 +274,27 @@ public class HostSolidTests
     [InlineData(null, "2022", null)] // the cuts were not read
     public void WallCutWithoutAnOpeningHasTheAreaOfItsLargerSide(bool? cutout, string release, string? expected)
     {
-        var wall = Box(10, 1, 8, volume: 78);
+        var wall = Box(10, 1, 8, volume: 76);
         // one side is shorter than the other
-        wall.Faces[4].OuterVertices = [[9, 1, 0], [0, 1, 0], [0, 1, 8], [9, 1, 8]];
-        var element = Measure("SWall", wall, width: 1, cutout: cutout);
+        foreach (var point in wall.Faces.SelectMany(face => face.OuterVertices!))
+            if (point[0] == 10 && point[1] == 1) point[0] = 9;
+        var element = Measure("SWall", wall, width: 1, cutout: cutout, hasDriveLine: true);
         var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [element], Metadata = new() { RevitVersion = release } });
 
         Assert.Equal(expected, new SceneParameters(document).Read(element, isType: false).SingleOrDefault(property => property.Name == "Area")?.Value.Text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WallCutDoesNotMistakeItsUnequalEndsForSides(bool hasDriveLine)
+    {
+        var wall = Box(1, 0.5, 8, volume: 4.5);
+        foreach (var point in wall.Faces.SelectMany(face => face.OuterVertices!))
+            if (point[2] > 0) point[2] += 2 * point[0];
+        var element = Measure("SWall", wall, width: 1, cutout: true, hasDriveLine: hasDriveLine);
+        Assert.Null(element.SolidSizes!.Area);
+        Assert.Equal(4.5, element.SolidSizes.Volume!.Value, 6);
     }
 
     // A floor that is one plate tilted along X: caps 10 x 4 in plan, one foot apart vertically.

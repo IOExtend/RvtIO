@@ -442,12 +442,18 @@ internal static partial class ElementBuilder
     {
         bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
         var sides = new List<(double[] Normal, GeoFace Face, double Area)>();
-        bool tilted = false;
+        bool tilted = false, undrawn = false;
+        double projected = 0;
         foreach (var face in geometry.ReadFaces)
         {
-            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) continue;
+            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken))
+            {
+                undrawn = true;
+                continue;
+            }
             if (!face.PlaneSurface || face.CurvedSurface) return null;
             if (BrepMeasures.FaceUnitNormal(face) is not { } normal || BrepMeasures.NetFaceArea(face) is not { } area) return null;
+            if (axis is { } drive) projected += area * Across(normal, drive);
             tilted |= Math.Abs(normal[2]) is > 1e-6 and < 1 - 1e-6;
             if (Math.Abs(normal[2]) <= 1e-6 && (axis is not { } along || Math.Abs(normal[0] * along.X + normal[1] * along.Y) <= 1e-6))
                 sides.Add((normal, face, area));
@@ -477,15 +483,46 @@ internal static partial class ElementBuilder
             found = (low.Area, high.Area, planes.Count, low.Open || high.Open);
         }
 
-        // A third plane is a step of the layers. Sides that differ around a cutout are not all the larger one in Revit. Those
-        // without an opening are; with a third plane only where no face is tilted.
+        // Sides that differ around a cutout are not all the larger one in Revit. The fallback needs a known drive and no opening.
         if (found is not { } wall) return null;
         double larger = Math.Max(wall.Low, wall.High);
         bool uneven = evenSidesOnly && Math.Abs(wall.High - wall.Low) > 1e-6;
-        if (uneven && (!cutsKnown || wall.Open)) return null;
-        if (wall.Planes != 2) return axis != null && !wall.Open && !tilted ? (larger, false) : null;
+        if (uneven && (axis == null || !cutsKnown || wall.Open)) return null;
+        if (wall.Planes != 2)
+        {
+            if (axis is not { } drive || wall.Open || tilted || undrawn || geometry.GhostNodes is { Count: > 0 }) return null;
+            var origin = sides[0].Face.OuterVertices![0];
+            double Offset(double[] point) => (point[1] - origin[1]) * drive.X - (point[0] - origin[0]) * drive.Y;
+            double low = double.PositiveInfinity, high = double.NegativeInfinity;
+            foreach (var face in geometry.ReadFaces)
+                foreach (var point in face.OuterVertices!)
+                {
+                    double offset = Offset(point);
+                    (low, high) = (Math.Min(low, offset), Math.Max(high, offset));
+                }
+            if (!(Math.Abs(high - low - width) <= 1e-6)) return null;
+
+            // Every ray across a closed body enters and leaves it. Half the total projected face area counts each crossing
+            // pair, including pairs across recesses. A supporting plane covers the whole side only if it accounts for that half.
+            double complete = Math.Max(CompleteSide(low), CompleteSide(high));
+            return complete > 0 ? (complete, false) : null;
+
+            double CompleteSide(double offset)
+            {
+                double area = 0, projection = 0;
+                foreach (var (normal, face, net) in sides)
+                {
+                    if (!face.OuterVertices!.All(point => Math.Abs(Offset(point) - offset) <= 1e-6)) continue;
+                    if (face.InnerVertices is { Count: > 0 }) return 0;
+                    area += net;
+                    projection += net * Across(normal, drive);
+                }
+                return Math.Abs(projected / 2 - projection) <= Math.Min(1e-6, projection * 1e-9) ? area : 0;
+            }
+        }
         return (larger, uneven);
 
+        static double Across(double[] normal, (double X, double Y) drive) => Math.Abs(normal[1] * drive.X - normal[0] * drive.Y);
         static bool IsParallel(double[] a, double[] b) => Math.Abs(a[0] * b[0] + a[1] * b[1]) > 1 - 1e-6;
     }
 }

@@ -257,9 +257,9 @@ shape-edited slabs and curved roofs have none. A framing member or column of Rev
 place of the stored one; where its solids cannot be measured the stored one stays, which can be that of another level. In other
 releases a member drawn as a placed symbol has none, and one whose shape differs by detail level has the volume of the Medium level in
 Revit 2022 and none in the rest.
-`Area` needs flat faces, and a wall the thickness of its type between two sides: it is the larger side. Sides that differ around a
-cut, or have a third plane between them, need to have no hole inside their outline; with a third plane no face may be tilted. Sides that
-differ need a cut history that was decoded. `Perimeter` needs a
+`Area` needs flat faces, and a wall the thickness of its type between two sides: it is the larger side. Taking the larger side
+around a cut requires a decoded drive direction and cut history, and no hole in the sides. A wall with intermediate side planes
+also needs untilted faces and one extreme plane that covers a whole side. `Perimeter` needs a
 slab without holes that nothing cuts: one whose cut history was not decoded, or holds a cut-out step other than a cleanup join, has
 none. The `Thickness` of a roof is the one of the layers of its type, where they are read. A floor that is one tilted plate of the
 width of its type, without openings or cuts, has its `Volume`, `Area` and the `Perimeter` measured in plan. These floors, and walls with
