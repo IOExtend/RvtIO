@@ -378,10 +378,8 @@ internal sealed class FramedElementTypes
             var (data, start) = source.Read();
             int size = source.Item.Length - source.IdWidth - 12;
             _walker.StepBudget = 16L * size + 65536;
-            // A container stores its type on the root, independently of its queued items.
-            bool rootOnly = kind.Name == "RebarContainer";
-            var walk = _walker.Run(data, start + source.IdWidth + 8, size, cls.Id, rootOnly: rootOnly);
-            if (rootOnly ? !walk.RootRead : !walk.Exact) return null;
+            var walk = _walker.Run(data, start + source.IdWidth + 8, size, cls.Id);
+            if (!walk.Exact) return null;
             int rebarInstance = kind.Name == "Rebar" && walk.RootPointers?.TryGetValue(RebarInstance, out int queued) == true
                 && _walker.IsA(walk.Queue[queued], "RebarInstBase") ? queued : -1;
             var values = new Dictionary<string, long>();

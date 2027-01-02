@@ -150,7 +150,7 @@ public class FramedElementTypesTests
 
     [Theory]
     [InlineData("intact", 20)]
-    [InlineData("short item", 20)]
+    [InlineData("short item", 99)]
     [InlineData("short root", 99)]
     [InlineData("wrong owner", 99)]
     [InlineData("wrong target", 99)]
