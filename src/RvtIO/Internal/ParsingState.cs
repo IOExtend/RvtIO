@@ -18,6 +18,7 @@ internal class ParsingState : JsonReadFacts
     internal IReadOnlyDictionary<string, string?>? AssemblyDescriptions { get; set; }
     internal IReadOnlyDictionary<int, string?>? FillPatternCaptions { get; set; }
     internal IReadOnlyDictionary<int, string?>? KeyNames { get; set; }
+    internal IReadOnlyDictionary<uint, IReadOnlyList<Parsing.StoredRebarValue>>? RebarStoredValues { get; set; }
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
     internal (double PaperSize, int Drop, int Rise)? ConduitRiseDropSymbol { get; set; }
@@ -299,6 +300,7 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>The bars of the reinforcement elements (Rebar, RebarInSystem) by element id, read by <see cref="Parsing.RebarReader"/>.</summary>
     public Dictionary<uint, Parsing.RebarBars> RebarBars { get; } = new();
+    internal IReadOnlyDictionary<uint, Parsing.SceneReinforcement>? SceneReinforcement { get; set; }
     public IReadOnlyDictionary<uint, PlanWire>? PlanWires { get; set; }
     internal IReadOnlyDictionary<uint, ElectricalCircuit>? ElectricalCircuits { get; set; }
     internal HomeRunArrowSettings? HomeRunArrows { get; set; }

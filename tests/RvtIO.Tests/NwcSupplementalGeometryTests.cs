@@ -51,7 +51,9 @@ public class NwcSupplementalGeometryTests
 
         var scene = RvtSceneReader.Read(document, new() { ModelKey = "model", IncludeReinforcementMeshes = true }).Document;
 
-        Assert.Equal(bar.Id, Assert.Single(scene.Elements).Id);
+        // the area reinforcement is listed, without its outline
+        Assert.Equal(new long[] { area.Id, bar.Id }, scene.Elements.Select(item => item.Id).Order());
+        Assert.DoesNotContain(scene.Instances, item => item.ElementId == area.Id);
         var geometry = Assert.Single(scene.Geometries);
         Assert.Equal(SceneTopology.Triangles, geometry.Topology);
         var same = Assert.Single(all.Geometries, item => item.Topology == SceneTopology.Triangles);
@@ -123,7 +125,7 @@ public class NwcSupplementalGeometryTests
     // option keeps what the body gives, also where both are set.
     [Theory]
     [InlineData("bounds only", 1, 0)]
-    [InlineData("outline only", 0, 0)]
+    [InlineData("outline only", 1, 1)]
     [InlineData("face of no area", 1, 0)]
     [InlineData("sliver of rounded corners", 1, 1)]
     [InlineData("computed outline", 1, 1)]
@@ -164,7 +166,10 @@ public class NwcSupplementalGeometryTests
 
         Assert.Equal(legacyElements, legacy.Elements.Count);
         Assert.Equal(legacyGeometries, legacy.Geometries.Count);
-        Assert.All(legacy.Geometries, item => Assert.NotEqual(expected.Vertices, item.Vertices));
+        if (body == "outline only")
+            // the bar is drawn from its path alone, as in the plain scene: its unfilled body adds no triangles
+            Assert.Equal(expected.Vertices, Assert.Single(legacy.Geometries).Vertices);
+        else Assert.All(legacy.Geometries, item => Assert.NotEqual(expected.Vertices, item.Vertices));
     }
 
     [Theory]

@@ -739,21 +739,38 @@ public static class RvtSceneReader
     // The name of the element can be a string found near its id, such as that of a hook.
     private static string? BarTypeName(RvtDocument document, Element? element)
     {
-        if (element?.RebarBars is not { } bars) return null;
+        if (element?.ViewerRebarBars is not { } bars) return null;
         if (bars.BarTypeName is { Length: > 0 } captured) return captured;
         return StoredBarType(document, element) is { Name.Length: > 0 } type ? type.Name : null;
     }
 
     // The bar type a bar stores. Its name and its properties come from this one element; no other type stands in for it.
     private static Element? StoredBarType(RvtDocument document, Element element) =>
-        element.RebarBars is { BarTypeId: > 0 } bars ? document.GetElement(bars.BarTypeId) : null;
+        element.ViewerRebarBars is { BarTypeId: > 0 } bars ? document.GetElement(bars.BarTypeId) : null;
 
     // The type link of a stair run can name another element of its stair; the type of its element record is then the run type.
     // A bar stores the type it is made of, also where it has no type parameter.
-    private static Element? TypeOf(RvtDocument document, Element element) =>
-        element.RebarBars is { BarTypeId: > 0 } ? StoredBarType(document, element)
-        : element.SerializedStairRunInput != null && document.GetElement(element.TypeId) is { SerializedStairRunType: not null } own
-            ? own : document.GetTypeElement(element);
+    // A rebar container is not of a bar type; the type element found for it is one of its items' or another.
+    private static Element? TypeOf(RvtDocument document, Element element)
+    {
+        // A rebar container takes its container type only: the bar type of its items is not its type.
+        if (element.RootClassName == "RebarContainer")
+            return document.GetTypeElement(element) is { RootClassName: "RebarContainerType" } containerType ? containerType : null;
+        if (element.RootClassName == "FabricSheet")
+        {
+            // A stored ID, including no-type, takes precedence over the generic link.
+            var type = element.SceneReinforcement?.SheetTypeId switch
+            {
+                > 0 and int id => document.GetElement(id),
+                null => document.GetTypeElement(element),
+                _ => null,
+            };
+            return type is { RootClassName: "FabricSheetType" } ? type : null;
+        }
+        return element.ViewerRebarBars is { BarTypeId: > 0 } ? StoredBarType(document, element)
+            : element.SerializedStairRunInput != null && document.GetElement(element.TypeId) is { SerializedStairRunType: not null } own
+                ? own : document.GetTypeElement(element);
+    }
 
     // The category of the element header is the one Revit shows. The record of a Revit 2022 element can give the one of its class
     // instead: a foundation slab reads as a floor, a wall used as a curtain panel as a wall.

@@ -89,7 +89,9 @@ internal sealed partial class SceneParameters
         // With the values of framing members and those of placed elements and opening types, which have files of their own.
         var derived = Derived(element, isType, recordClass, parameters)
             .Concat(isType ? [] : FramingValues(element, recordClass, parameters))
-            .Concat(PlacedValues(element, isType, recordClass, parameters)).ToList();
+            .Concat(isType ? [] : ReinforcementValues(element))
+            .Concat(PlacedValues(element, isType, recordClass, parameters))
+            .Concat(RebarStoredValues(element, isType)).ToList();
         // A displayable stored offset is the one Revit shows; the offset that follows from the placement is only its fallback.
         const int freeHostOffset = (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM;
         // Any displayable stored entry of the offset wins, whatever its position in the list; an unset entry is not one.

@@ -18,7 +18,8 @@ internal sealed partial class SceneParameters
         var values = isType ? TypeValues(element, recordClass)
             : InstanceValues(element, recordClass, parameters).Concat(SolidValues(element, recordClass, parameters)).Concat(StairValues(element))
                 .Concat(PanelValues(element)).Concat(AssemblyValues(element)).Concat(ModelSwitch(element, recordClass, parameters))
-                .Concat(PlacementValues(element, parameters)).Concat(WallHeight(element, recordClass, parameters));
+                .Concat(PlacementValues(element, parameters)).Concat(WallHeight(element, recordClass, parameters))
+                .Concat(RebarValues(element));
         return values.Concat(CoverValues(element)).Concat(AssemblyDescription(element)).Concat(KeyValues(parameters));
     }
 
@@ -194,7 +195,8 @@ internal sealed partial class SceneParameters
     // assembly after something else.
     private IEnumerable<(int Id, string? Caption, string Text)> AssemblyValues(Element element)
     {
-        if (element.SerializedGroupId is int group && _document.GetElement(group) is { NativeRecordClass: 423 } assembly
+        // The element of a bar does not hold its group in every layout; the record of the bar does.
+        if ((element.SerializedGroupId ?? RebarGroup(element)) is int group && _document.GetElement(group) is { NativeRecordClass: 423 } assembly
             && _document.GetTypeElement(assembly) is { Name: { Length: > 0 } name } type && RecordClass(type) == "AssemblyType")
             yield return ((int)BuiltInParameter.ASSEMBLY_NAME, null, name);
     }

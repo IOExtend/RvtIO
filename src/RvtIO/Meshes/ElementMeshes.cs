@@ -177,7 +177,7 @@ public static class ElementMeshes
             // With only the triangle meshes asked for, a bar whose body gives no triangle is drawn from its centre lines. The
             // legacy option keeps the body as it was. A body that supplies no surface is not triangulated at all: that would
             // draw the unfilled faces of a computed symbol.
-            var centrelineBars = reinforcementOnly ? element.RebarBars : null;
+            var centrelineBars = reinforcementOnly ? element.ViewerRebarBars : null;
             if (body == null || centrelineBars != null && !SuppliesSurfaces(body))
             {
                 var curve = options.IncludeModelLinesAndReinforcement ? ModelCurve(element) : null;
@@ -187,7 +187,10 @@ public static class ElementMeshes
                 var linePairs = options.IncludeModelLinesAndReinforcement && AreaReinforcementBounds(element) is { } bounds
                     && element.SerializedHostId is int hostId && document.GetElement(hostId)?.Geometry is { } host
                     ? AreaReinforcementOutline(element.AreaReinforcementPlane!, host, bounds) : null;
-                var rebar = reinforcement && element.RebarBars is { } bars ? ReinforcementMeshes.Build(bars) : null;
+                var rebar = reinforcement && element.ViewerRebarBars is { } bars ? ReinforcementMeshes.Build(bars) : null;
+                // the bars and sheets of an area are elements of their own; the outline of an area reinforcement is drawn with the model lines only
+                bool ownsNoShape = element.RootClassName == "FabricArea"
+                    || element.RootClassName == "RebarSystem" && !options.IncludeModelLinesAndReinforcement;
                 elements.Add(new ElementMesh
                 {
                     ElementId = element.Id,
@@ -195,7 +198,7 @@ public static class ElementMeshes
                     Arc = arc,
                     LinePairs = linePairs,
                     Meshes = rebar == null ? [] : Keep([rebar]),
-                    Coverage = line != null || arc != null || linePairs != null || rebar != null ? MeshCoverage.Complete
+                    Coverage = line != null || arc != null || linePairs != null || rebar != null || ownsNoShape ? MeshCoverage.Complete
                         : info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry ? MeshCoverage.Undecoded : MeshCoverage.NoGeometry,
                 });
                 continue;
@@ -1968,7 +1971,10 @@ public static class ElementMeshes
             var curve = includeModelLines ? ModelCurve(element) : null;
             bool modelLine = curve?.CurveType == "Arc" || ModelLine(curve) != null;
             bool areaReinforcement = includeModelLines && AreaReinforcementBounds(element) != null;
-            bool rebar = includeReinforcement && element.RebarBars is { Bars.Count: > 0 } or { Items.Count: > 0 };
+            bool rebar = includeReinforcement && element.ViewerRebarBars is { Bars.Count: > 0 } or { Items.Count: > 0 };
+            // A reinforcement element without bars to draw is listed all the same.
+            bool listed = includeReinforcement && element.RootClassName
+                is "Rebar" or "RebarInSystem" or "RebarContainer" or "RebarSystem" or "FabricSheet" or "FabricArea";
             if (element.IsBlockOnly || element.IsGroupTemplate || IsSystemRecord(element) || LeftOut(element)
                 || element.CategoryId == RevealsCategoryId || ProductRules.IsWallRectangularOpening(element)
                 || ProductRules.IsValidatedStackedWallContainer(element, elementsById)
@@ -1976,11 +1982,11 @@ public static class ElementMeshes
                 || info.ElemTableIsExact && element.IsDiscovered
                 || element.SerializedFamilyId is > 0
                     && (!info.IsStandaloneFamily || element.SerializedFamilyId != info.FamilyOwnerId)
-                || (!modelLine && !areaReinforcement && ProductRules.IsNonPhysicalCategory(element.Category)))
+                || (!modelLine && !areaReinforcement && !listed && ProductRules.IsNonPhysicalCategory(element.Category)))
                 continue;
             bool namesPhase = ProductRules.HasProjectPhaseReference(element) || ProductRules.IsTransformOnlyFamily(element);
             bool standaloneBody = info.IsStandaloneFamily && element.Geometry?.ReadFaces is { Count: > 0 };
-            if (!namesPhase && !modelLine && !rebar && !areaReinforcement
+            if (!namesPhase && !modelLine && !rebar && !areaReinforcement && !listed
                 && (typeElementIds.Contains(element.Id) || (!standaloneBody && element.CategoryId != WallsCategoryId)))
                 continue;
             GeometryData? body = element.Geometry;
@@ -1988,12 +1994,11 @@ public static class ElementMeshes
             // The faces of model text never have the fill bit.
             else if (ProductRules.HasOnlyUnfilledFaces(element) && !element.RootClassIs("Text3dElem"))
             {
-                // Where only the meshes of reinforcement are added, an outline-only bar is listed for its centre lines, without
-                // its outline as a body.
-                if (!rebar || includeModelLines) continue;
+                // An outline-only bar, in either mode, is listed for its centre lines, without its outline as a body.
+                if (!rebar && !listed) continue;
                 body = null;
             }
-            if (body != null || modelLine || rebar || areaReinforcement
+            if (body != null || modelLine || rebar || areaReinforcement || listed
                 || info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry && element.BoundingBox != null)
                 drawable.Add((element, body));
         }

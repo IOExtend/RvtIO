@@ -470,6 +470,11 @@ namespace RvtIO.Model
         [System.Text.Json.Serialization.JsonIgnore]
         internal Parsing.UserParameterCatalog? UserParameters { get; set; }
 
+        /// <summary>The stored parameter values of reinforcement bars, containers and bar types, by element id. The parameter lists
+        /// of the elements do not hold them in every layout.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<uint, IReadOnlyList<Parsing.StoredRebarValue>>? RebarStoredValues { get; set; }
+
         /// <summary>Last authored project phase, when the unique ordered source is known.
         /// The phase of the command line option <c>--ifc-phase last</c>. The exporter's default instead selects the last phase element.</summary>
         [System.Text.Json.Serialization.JsonIgnore]

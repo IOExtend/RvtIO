@@ -2613,6 +2613,7 @@ internal static partial class ElementBuilder
         elem.NativeHeaderDesignOptionId = state.HeaderDesignOptions.GetValueOrDefault(elemId);
         elem.NativeRootClassName = state.NativeRootClassNames.GetValueOrDefault(elemId);
         elem.RebarBars = state.RebarBars.GetValueOrDefault(elemId);
+        elem.SceneReinforcement = state.SceneReinforcement?.GetValueOrDefault(elemId);
         elem.PlanWire = state.PlanWires?.GetValueOrDefault(elemId);
         elem.ElectricalCircuit = state.ElectricalCircuits?.GetValueOrDefault(elemId);
         elem.Matchline = state.Matchlines?.GetValueOrDefault(elemId);
