@@ -34,6 +34,8 @@ internal sealed class FamilyFormulas
     internal sealed record SizeTable(string Name, IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<object>> Rows)
     {
         internal IReadOnlyList<ColumnKind>? Kinds { get; init; }
+        // Conversion can round distinct stored keys to the same internal value.
+        internal IReadOnlyList<IReadOnlyList<object>>? StoredRows { get; init; }
     }
 
     internal sealed record Row(long Id, StorageType Storage, int? Formula, bool Reporting, Val Stored)
@@ -280,8 +282,12 @@ internal sealed class FamilyFormulas
                     : double.IsNaN(factors[c]) ? ColumnKind.Unsupported : ColumnKind.Number;
             }
             if (rows.Any(row => row.Count != columns.Length)) throw Bad();
-            rows = [.. rows.Select(row => (IReadOnlyList<object>)[.. row.Select((cell, c) => cell is double number ? number * factors[c] : cell)])];
-            tables.Add(new(name, columns, rows) { Kinds = kinds });
+            bool convert = factors.Any(factor => factor != 1);
+            IReadOnlyList<IReadOnlyList<object>> converted = convert
+                ? [.. rows.Select(row => (IReadOnlyList<object>)[.. row.Select((cell, c) => cell is double number && factors[c] != 1
+                    ? number * factors[c] : cell)])]
+                : rows;
+            tables.Add(new(name, columns, converted) { Kinds = kinds, StoredRows = convert ? rows : null });
         }
         return [.. tables];
 
@@ -483,8 +489,11 @@ internal sealed class FamilyFormulas
                 if (HasNear(table, keys)) throw Unsupported("size_lookup keys within rounding of a row");
                 return argument(2);
             }
-            if (!Agree(rows, column)) throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
-            return rows[0][column] switch
+            // RowsOf keeps the first row per exact stored key. Distinct near keys are not ordered against one another.
+            var chosen = rows[0];
+            if (rows.Any(row => !Equals(row[column], chosen[column])))
+                throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
+            return chosen[column] switch
             {
                 double result => double.IsNaN(result) ? throw Unsupported("size table column " + columnName + " in a unit that is not known")
                     : new(result),
@@ -543,23 +552,46 @@ internal sealed class FamilyFormulas
             : row[index + 1] is double number && (Close(number, key.Number) || Math.Abs(number - key.Number) <= Tolerance)).All(match => match));
 
     /// <summary>The rows of <paramref name="table"/> whose columns after the first are <paramref name="keys"/>, in order: a text key
-    /// is the same text, a number key a number that is close. Null when a text key would pick other rows if the case of a text
-    /// did not matter: whether Revit tells it apart is not known, unless the rows that would be added give the <paramref name="column"/>
-    /// the same value as the exact ones do (and there is an exact one): every way of telling them apart then gives that value.</summary>
+    /// is the same text, a number key a number that is close. For a lookup of <paramref name="column"/>, only the first row of
+    /// each exact stored tuple is eligible. Null when ignoring text case admits other eligible rows, unless there is an exact
+    /// match and all eligible rows give the same value for that column.</summary>
     internal static IReadOnlyList<IReadOnlyList<object>>? RowsOf(SizeTable table, IReadOnlyList<Val> keys, int column = -1)
     {
         if (!MatchColumnKinds(table, keys)) return [];
         bool Has(IReadOnlyList<object> row, StringComparison comparison) => keys.Select((key, index) => key.Text != null
             ? row[index + 1] is string cell && string.Equals(cell, key.Text, comparison)
             : row[index + 1] is double number && Close(number, key.Number)).All(match => match);
-        var rows = table.Rows.Where(row => Has(row, StringComparison.Ordinal)).ToArray();
-        var anyCase = table.Rows.Where(row => Has(row, StringComparison.OrdinalIgnoreCase)).ToArray();
-        return anyCase.Length == rows.Length || column >= 0 && rows.Length > 0 && anyCase.All(row => Equals(row[column], rows[0][column])) ? rows : null;
-    }
+        var rows = new List<IReadOnlyList<object>>();
+        var otherCase = new List<IReadOnlyList<object>>();
+        var stored = table.StoredRows ?? table.Rows;
+        var seen = column < 0 ? null : new HashSet<IReadOnlyList<object>>(EqualityComparer<IReadOnlyList<object>>.Create(SameKeys, KeyHash));
+        for (int i = 0; i < table.Rows.Count; i++)
+        {
+            var row = table.Rows[i];
+            bool exact = Has(row, StringComparison.Ordinal);
+            if (!exact && !Has(row, StringComparison.OrdinalIgnoreCase)) continue;
+            // Exact stored duplicates have identical match eligibility in both comparisons.
+            if (seen != null && !seen.Add(stored[i])) continue;
+            (exact ? rows : otherCase).Add(row);
+        }
+        return otherCase.Count == 0 || column >= 0 && rows.Count > 0
+            && rows.Concat(otherCase).All(row => Equals(row[column], rows[0][column])) ? rows : null;
 
-    /// <summary>Whether the rows that have the keys all give <paramref name="column"/> the same value: a table may repeat a row (a
-    /// size listed twice), and every one of them then gives the value of the formula.</summary>
-    internal static bool Agree(IReadOnlyList<IReadOnlyList<object>> rows, int column) => rows.All(row => Equals(row[column], rows[0][column]));
+        bool SameKeys(IReadOnlyList<object>? left, IReadOnlyList<object>? right)
+        {
+            if (left == null || right == null) return left == right;
+            for (int i = 1; i <= keys.Count; i++)
+                if (!Equals(left[i], right[i])) return false;
+            return true;
+        }
+
+        int KeyHash(IReadOnlyList<object> row)
+        {
+            var hash = new HashCode();
+            for (int i = 1; i <= keys.Count; i++) hash.Add(row[i]);
+            return hash.ToHashCode();
+        }
+    }
 
     private static int IndexOf(IReadOnlyList<string> columns, string name)
     {

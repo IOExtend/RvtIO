@@ -244,6 +244,69 @@ public class FamilyStoredFormTests
             || kept.Variables.Any(variable => Math.Abs(moved.Positions![variable] - model.Variables[variable].Stored) > 0.1));
     }
 
+    // With a form kept as stored, a row shaped as saved is left to the whole stored shape. A row that gives a painted family
+    // another finish, which that shape cannot follow, stays with the model, and the rows beside it keep the stored shape.
+    [Fact]
+    public void ARowWithAnotherFinishStaysWithTheModelBesideAKeptForm()
+    {
+        const int steel = 401, brass = 402;
+        var records = TwoForms(forms => forms with
+        {
+            HasPaint = true,
+            Associations = [new(SyntheticFamily.Extrusion, -1002107, Finish)], // the material of an element
+            UsedParameters = new HashSet<long> { Width, SyntheticFamily.Height },
+        });
+        var model = Built(records);
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        static Element Of(int id, IEnumerable<GeoFace> faces)
+        {
+            var geometry = new GeometryData();
+            geometry.Faces.AddRange(faces);
+            return new() { Id = id, UniqueId = "form" + id, Geometry = geometry };
+        }
+        static RvtFamilyType Type(string name, int finish)
+        {
+            static Parameter Value(long id, StorageType storage, object value) =>
+                new() { Id = (int)id, StorageType = storage, Value = value };
+            return new(name,
+            [
+                Value(Width, StorageType.Double, 3.0), Value(SyntheticFamily.Height, StorageType.Double, 2.0),
+                Value(Finish, StorageType.ElementId, finish),
+            ]);
+        }
+        var types = FamilyTypeCatalogTests.Types(Type("saved", steel));
+        var info = new RevitFileInfo { FamilyOwnerId = 5, IsStandaloneFamily = true };
+        info.Elements.AddRange(
+        [
+            Of(SyntheticFamily.Extrusion, FamilyExtrusionBuilder.Faces(Assert.Single(model.Extrusions), positions, _ => steel)),
+            Of(Form, CutterWorld.Box(5, 0, 0, 6, 1, 1)),
+            new() { Id = steel, UniqueId = "steel", CategoryId = (int)BuiltIns.BuiltInCategory.OST_Materials },
+            new() { Id = brass, UniqueId = "brass", CategoryId = (int)BuiltIns.BuiltInCategory.OST_Materials },
+        ]);
+        FamilyElementFacts[] facts =
+        [
+            new(SyntheticFamily.Extrusion, "ExtrusionElem", true, true, false, true, false),
+            new(Form, "ExtrusionElem", true, true, false, true, false),
+        ];
+        info.Family = new FamilyData { Elements = facts, ElementRecordsRead = true, Types = types, Records = records };
+        var document = RvtDocument.FromInfo(info);
+        RvtFamilyType[] rows = [Type("same", steel), Type("painted", brass)];
+        document.RawData.FamilyCatalog = new([.. rows.Select(row => new RvtCatalogType(row.Name, row, null))], null,
+            new FamilyData
+            {
+                Elements = facts, ElementRecordsRead = true, Types = FamilyTypeCatalog.Extended(types, rows), Records = records,
+            },
+            [1, 2]);
+
+        var shapes = Enumerable.Range(0, 2).Select(row => ElementMeshes.ComputeCatalogType(document, row)).ToList();
+
+        Assert.All(shapes, shape => Assert.Null(shape.Refusal));
+        Assert.Contains(shapes[1].Elements!.SelectMany(element => element.Meshes), mesh => mesh.MaterialId == brass);
+        var moved = document.RawData.FamilyCatalog.Data!.Prepared!.MovedTexts;
+        Assert.NotNull(moved[1]);
+        Assert.Null(moved[2]);
+    }
+
     // A box whose right side the width places, and a cube the file stores, two feet high and apart from it, joined with it.
     private static FamilyPreparation Kept(bool follows, long? material)
     {

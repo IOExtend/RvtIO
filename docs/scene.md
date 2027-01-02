@@ -115,9 +115,10 @@ A type that is not the saved one is computed from the relations of the family (`
 why it has none. A form a type hides has no instances in it. The geometries and materials of the list are those the scene
 does not hold; their ids follow those of the scene. A family that is not computed from its relations still gives the types
 that differ from the saved type in no parameter the family reads: each has the shape the file stores, and the others have
-the refusal. In a family that is computed, a type of that kind that the relations do not solve (a cut whose void the sketch
-does not hold, which the type shows and the saved type hides) has that shape as well; the page program of such a family
-carries it for those types.
+the refusal. A row of a catalogue whose finish or visibility that shape cannot take, such as another finish in a family with
+paint, is refused alone and leaves the shape to the other rows. In a family that is computed, a type of that kind that the
+relations do not solve (a cut whose void the sketch does not hold, which the type shows and the saved type hides) has that
+shape as well; the page program of such a family carries it for those types.
 
 What is drawn of a family is smoother than what the file stores: where the file keeps a circle or a round surface as a few flat
 faces (eight facets for the circles of the flanges of the valve, 18 for a revolution), the scene and the computed types cut it
@@ -203,8 +204,9 @@ is the delimiter (`,`, `;` or `|`), the first header cell is empty, and the othe
 as in CSV. Numbers are written with a point.
 
 A column is the parameter of the family with exactly that name. A few built-in parameters are also known by their Russian and
-English captions (section area, rough width and height, type comments, description). The type of a row is the saved type with
-the cells over it and the formulas of the family calculated. A family saved without a type of its own takes the values its
+English captions (section area, rough width and height, type comments, description). The type of a row is the current (saved)
+type with the cells over it and the formulas of the family calculated. A formula gives its parameter the value, whatever value
+the cell gives, and a text is stored without the blanks around it. A family saved without a type of its own takes the values its
 parameters hold, and `FamilyTypes` stays empty. An image column is not read: the parameter has no value. A column that names no
 parameter is passed over, as Revit does, where it cannot reach the geometry. A measured (reporting) parameter that shapes the
 family keeps its saved value, and a row that moves what it measures is refused. What is not established is refused:
@@ -212,9 +214,7 @@ family keeps its saved value, and a row that moves what it measures is refused. 
 | Code | Meaning |
 |---|---|
 | `catalog-column` | A column names several parameters, or none and may still reach the geometry or be misread from its code page. Or its type is not that of the parameter or its unit does not measure that type. Every row is refused. |
-| `catalog-base` | The stored types differ in a parameter that is neither listed, given by a formula nor measured, so which of them Revit puts a row over would matter and is not known. Every row is refused. |
-| `catalog-value` | A cell of the row is not understood: not a number, neither 1 nor 0 for a yes or no, no single element of that name, empty where the family reads the value, or an element name or shaping text whose code page is not known. A number is too large to be stored, converted from the cell or given by a formula. Or the row has no name, another number of cells than the header, or the name of another row that differs. |
-| `catalog-conflict` | A formula gives a parameter that shapes the family another value than its cell. Where the parameter shapes nothing, the value of the formula is kept. |
+| `catalog-value` | A cell of the row is not understood: not a number, neither 1 nor 0 for a yes or no, no single element of that name, empty where the family reads the value, or an element name or shaping text whose code page is not known. A number is too large to be stored, converted from the cell or given by a formula. Or the row has no name, another number of cells than the header, or the name of an earlier row that differs: Revit loads the first. |
 
 The formulas refuse with their own codes: for every row where the family's formulas are not read or do not give the saved type
 what it stores, and for one row where they cannot be calculated for its values. `RvtDocument.FamilyCatalogError` and the

@@ -395,25 +395,63 @@ public class FamilyTypeCatalogTests
     }
 
     [Fact]
-    public void RowsOfOneNameThatDifferAreBothRefused()
+    public void OfRowsOfOneNameTheFirstIsTheType()
     {
         var made = Made(",Count##OTHER##\ntwice,1\ntwice,2\nsame,3\nsame,3\n,4");
 
-        Assert.Equal(["catalog-value", "catalog-value", null, null, "catalog-value"], made.Rows.Select(row => row.Refusal?.Code));
+        Assert.Equal([null, "catalog-value", null, null, "catalog-value"], made.Rows.Select(row => row.Refusal?.Code));
+        Assert.Equal(1, Of(made.Rows[0], Count));
     }
 
-    // Which stored type Revit puts a row over is not known, so they have to agree on what the catalogue does not list.
+    // A row that an earlier one of its name shadows loads nothing: its cells do not decide what the columns are.
+    [Fact]
+    public void AShadowedRowDoesNotDecideWhatTheColumnsAre()
+    {
+        var unset = Types(new RvtFamilyType("saved", [.. Saved().Parameters.Select(parameter =>
+            parameter.Id == Part ? Value(Part, StorageType.ElementId, null) : parameter)]));
+
+        var made = Made(",Part##OTHER##\nsame,Handle : Small\ncontrol,Handle : Large\nsame,Bad", unset);
+
+        Assert.Null(made.Error);
+        Assert.Equal(221, Of(made.Rows[0], Part));
+        Assert.Equal(222, Of(made.Rows[1], Part));
+        Assert.Equal("catalog-value", made.Rows[2].Refusal?.Code);
+    }
+
+    // What the catalogue does not list is that of the current type: not of the first one, nor of the one named as the row.
     [Theory]
-    [InlineData("Count##OTHER##", null)]
-    [InlineData("Caption##OTHER##", "catalog-base")]
-    public void StoredTypesThatDifferInAParameterNotListedRefuseEveryRow(string column, string? code)
+    [InlineData("new")]
+    [InlineData("other")]
+    public void ARowStandsOnTheCurrentType(string name)
     {
         var other = new RvtFamilyType("other", [.. Saved().Parameters.Select(parameter =>
             parameter.Id == Count ? Value(Count, StorageType.Integer, 5) : parameter)]);
 
-        var made = Made($",{column}\nnew,1", Types(Saved(), other));
+        var made = Made($",Caption##OTHER##\n{name},1", Types(other, Saved()) with { CurrentIndex = 1 });
 
-        Assert.Equal(code, made.Rows[0].Refusal?.Code);
+        Assert.Equal(2, Of(made.Rows[0], Count));
+    }
+
+    [Theory]
+    [InlineData("  a b ", "a b")]
+    [InlineData("\" a\"", "a")]
+    public void ATextIsStoredWithoutTheBlanksAroundIt(string cell, string stored)
+    {
+        var made = Made($",Caption##OTHER##\nnew,{cell}");
+
+        Assert.Equal(stored, Of(made.Rows[0], Caption));
+    }
+
+    // In code page 866 the last byte is a letter; taken to be in 1251 it is a no-break space.
+    [Fact]
+    public void ABlankThatMayBeALetterOfAnotherCodePageIsNotCutOff()
+    {
+        byte[] bytes = [.. ",Caption##OTHER##\nnew,10"u8, 0xA0];
+
+        var row = Assert.Single(FamilyTypeCatalog.Synthesize(FamilyTypeCatalog.Parse(bytes).Table!, Types(Saved()), Declared(), Elements, null,
+            id => (int)id, key => key).Rows);
+
+        Assert.Contains("code page", row.Refusal!.Detail);
     }
 
     [Fact]
