@@ -226,32 +226,48 @@ public class FamilySavedShapeTests
         Assert.NotNull(ElementMeshes.BuildCatalogTypeProgram(document, [0], 1).Data);
     }
 
-    // The faces of the hidden box do not have the material its parameter gives the saved type, so the stored shape follows its
-    // showing or its material, not both. A row that keeps every material goes before one that gives another, and a row that
-    // the shape is not, here for its width, takes nothing from the others.
-    [Theory]
-    [InlineData("repainted,0,Brass,3\nshown,1,Steel,3", 1, 24)]
-    [InlineData("wider,1,Steel,4\nrepainted,0,Brass,3", 1, 12)]
-    public void TheRowsThatTheStoredShapeIsOfDoNotHangOnTheirOrder(string lines, int taken, int triangles)
+    [Fact]
+    public void ARowThatChangesTheWidthDoesNotTakeTheStoredShapeFromTheOthers()
     {
-        var (document, refused) = Catalogued(",Shown##OTHER##,Cap##OTHER##,Width##LENGTH##FEET\n" + lines,
+        var (document, refused) = Catalogued(",Shown##OTHER##,Cap##OTHER##,Width##LENGTH##FEET\nwider,1,Steel,4\nrepainted,0,Brass,3",
             painted: false, untriangulated: 0, hiddenStyle: OtherMaterial);
 
         var rows = Enumerable.Range(0, 2).Select(row => ElementMeshes.ComputeCatalogType(document, row)).ToList();
 
-        Assert.Null(rows[taken].Refusal);
-        Assert.Equal(triangles, Triangles(rows[taken]));
-        Assert.Equal(refused.Code, rows[1 - taken].Refusal?.Code);
+        Assert.Null(rows[1].Refusal);
+        Assert.Equal(12, Triangles(rows[1]));
+        Assert.Equal(refused.Code, rows[0].Refusal?.Code);
     }
 
-    private const int SavedMaterial = 401, OtherMaterial = 402;
+    internal const int SavedMaterial = 401, OtherMaterial = 402;
+
+    // The hidden box's stored faces are Brass even though the saved parameter says Steel. A row that only shows the box can
+    // use those faces; a change to its finish in a different row must not take them away.
+    [Theory]
+    [InlineData("repainted,0,Brass,3\nshown,1,Steel,3\nshown,0,Steel,3", 12, 24, "catalog-value")]
+    [InlineData("shown,1,Steel,3\nrepainted,0,Brass,3\nshown,0,Steel,3", 24, 12, "catalog-value")]
+    [InlineData("repainted,0,Brass,3\nshown,1,Steel,3\nchanged,1,Brass,3", 12, 24, "unrecognized-reference")]
+    [InlineData("repainted,0,Brass,3\nshown,1,Steel,3\nchanged,1,Steel,4", 12, 24, "unrecognized-reference")]
+    public void CatalogueRowsUseTheirOwnVisibilityAndFinish(string lines, int first, int second, string refusal)
+    {
+        var (document, _) = Catalogued(",Shown##OTHER##,Cap##OTHER##,Width##LENGTH##FEET\n" + lines,
+            painted: false, untriangulated: 0, hiddenStyle: OtherMaterial);
+        var rows = Enumerable.Range(0, 3).Select(row => ElementMeshes.ComputeCatalogType(document, row)).ToList();
+        Assert.Equal(refusal, rows[2].Refusal?.Code);
+        Assert.All(rows.Take(2), row => Assert.Null(row.Refusal));
+        Assert.Equal(first, Triangles(rows[0]));
+        Assert.Equal(second, Triangles(rows[1]));
+        var shown = rows[first == 24 ? 0 : 1];
+        Assert.Equal(12, shown.Elements!.SelectMany(element => element.Meshes)
+            .Where(mesh => mesh.MaterialId == OtherMaterial).Sum(mesh => mesh.Indices.Length / 3));
+    }
 
     private static int Triangles(RvtFamilyTypeMeshes shape) =>
         shape.Elements!.SelectMany(element => element.Meshes).Sum(mesh => mesh.Indices.Length / 3);
 
     // A box with a finish, and a second one the saved type hides, whose showing and cap finish are parameters; the model refuses
     // the family for a constraint of the sketch. With the document comes that refusal.
-    private static (RvtDocument Document, RvtFamilyRefusal Refused) Catalogued(string catalogue, bool painted, int untriangulated,
+    internal static (RvtDocument Document, RvtFamilyRefusal Refused) Catalogued(string catalogue, bool painted, int untriangulated,
         int hiddenStyle)
     {
         const int hiddenBox = 51;

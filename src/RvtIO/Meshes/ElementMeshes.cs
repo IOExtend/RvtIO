@@ -928,37 +928,50 @@ public static class ElementMeshes
         if (types.Types.Count < 2 && family.DrawingFaces.Count == 0 || !ShapedAsSaved(types, records, types.CurrentIndex)) return null;
         var (listed, hidden, gaps) = FamilyElements(document.RawData, family);
         if (gaps.Length > 0) return null;
+        var listedIds = listed.Select(item => item.Element.Id).ToHashSet();
+        var shapes = new Dictionary<int, IReadOnlyList<GeoFace>?>();
         var taken = Taken(types);
         // The rows of a catalogue that give what cannot be followed: the shape is not theirs.
         var left = new HashSet<int>();
-        if (taken == null && types.BeforeRows is { } stored && (taken = Taken(stored)) != null)
+        if (taken == null && types.BeforeRows is { } stored && Taken(stored) is { } common)
         {
-            // The rows are judged one by one after the stored types, those that keep every material first, so that none takes
-            // the shape from the others. What cannot be followed with some types cannot be with more.
-            HashSet<long> Through(BuiltInParameter property) => records.Associations
-                .Where(association => association.ElementPropertyId == (long)property)
-                .Select(association => association.FamilyParameterId).ToHashSet();
-            var shows = Through(BuiltInParameter.IS_VISIBLE_PARAM);
-            var paints = Through(BuiltInParameter.MATERIAL_ID_PARAM);
-            IReadOnlySet<long> alike = stored.StoredAlike;
-            var unfollowed = new HashSet<string>(StringComparer.Ordinal);
+            // Judge each row against the stored types, not against switches or finishes added by another row.
+            var bindings = records.Associations.Where(association => association.ElementPropertyId is
+                (long)BuiltInParameter.IS_VISIBLE_PARAM or (long)BuiltInParameter.MATERIAL_ID_PARAM).ToList();
+            var inputs = bindings.Select(association => association.FamilyParameterId).ToHashSet();
+            var visibility = bindings.Where(association => association.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM)
+                .Select(association => association.FamilyParameterId).Distinct().Order().ToArray();
+            // A shared placement or finish cannot choose between multiple associations to the same property.
+            var ambiguous = bindings.GroupBy(association => (association.ElementId, association.ElementPropertyId))
+                .Where(group => group.Select(association => association.FamilyParameterId).Distinct().Skip(1).Any())
+                .SelectMany(group => group.Select(association => association.FamilyParameterId)).ToHashSet();
+            var judged = new Dictionary<(string Changed, string Hidden), bool>();
             foreach (int index in Enumerable.Range(stored.Types.Count, types.Types.Count - stored.Types.Count)
-                .Where(index => ShapedAsSaved(types, records, index))
-                .OrderBy(index => paints.Any(id => stored.StoredAlike.Contains(id) && !types.AlikeSaved[index].Contains(id))))
+                .Where(index => ShapedAsSaved(types, records, index)))
             {
-                var changed = alike.Where(id => (shows.Contains(id) || paints.Contains(id)) && !types.AlikeSaved[index].Contains(id))
-                    .ToHashSet();
-                if (changed.Count == 0) continue;
-                var fewer = alike.Except(changed).ToHashSet();
-                string key = string.Join(' ', changed.Order());
-                if (!unfollowed.Contains(key) && Taken(stored with { StoredAlike = fewer }) is { } more)
-                    (taken, alike) = (more, fewer);
-                else
+                var changed = inputs.Where(id => stored.StoredAlike.Contains(id) && !types.AlikeSaved[index].Contains(id)).ToArray();
+                if (changed.Length == 0) continue;
+                var values = ValuesOf(types.Types[index]);
+                var key = (string.Join(' ', changed.Order()), string.Join(' ', visibility.Where(id => !IsShown(id, values))));
+                if (!judged.TryGetValue(key, out bool follows))
                 {
-                    unfollowed.Add(key);
-                    left.Add(index);
+                    var row = changed.Any(ambiguous.Contains) ? null
+                        : Taken(stored with { StoredAlike = stored.StoredAlike.Except(changed).ToHashSet() }, values);
+                    follows = row.HasValue;
+                    if (row is { } more)
+                    {
+                        // Share the verified switches and visible faces, never a finish inferred from an empty body.
+                        // For a row that shows the face without changing the finish, the binding reproduces the saved face.
+                        foreach (var (id, parameter) in more.Switches) common.Switches.TryAdd(id, parameter);
+                        foreach (var (id, body) in more.Carried)
+                            if (body.Faces.Count != 0 && (common.Carried[id].Faces.Count == 0 || body.Material != null))
+                                common.Carried[id] = body;
+                    }
+                    judged.Add(key, follows);
                 }
+                if (!follows) left.Add(index);
             }
+            taken = common;
         }
         if (taken is not var (switches, carried)) return null;
         MeshBuilder? fill = null;
@@ -991,17 +1004,24 @@ public static class ElementMeshes
 
         // What shows and paints the elements, and their faces, for types that store alike what judged says; null where the file
         // does not give what one of those parameters does.
-        (Dictionary<int, long> Switches, Dictionary<int, CarriedInstance> Carried)? Taken(RvtFamilyTypes judged)
+        (Dictionary<int, long> Switches, Dictionary<int, CarriedInstance> Carried)? Taken(RvtFamilyTypes judged,
+            IReadOnlyDictionary<long, double>? values = null)
         {
-            if (Switches(records, judged, family.Elements, listed.Select(item => item.Element.Id).ToHashSet(), hidden)
-                is not { } switches) return null;
+            if (Switches(records, judged, family.Elements, listedIds, hidden) is not { } switches) return null;
             var carried = new Dictionary<int, CarriedInstance>();
+            var invisible = values == null ? null : new HashSet<int>();
             foreach (var (element, body) in listed)
             {
                 // What the saved type hides and another type can show is taken as what it shows is.
-                bool unhidden = hidden.Contains(element.Id) && switches.ContainsKey(element.Id);
-                IReadOnlyList<GeoFace>? faces = hidden.Contains(element.Id) && !unhidden ? []
-                    : WholeFaces(body) is { } whole ? FamilyCombine.InRegions(whole, face => MaterialOf(document, face)) : null;
+                bool savedHidden = hidden.Contains(element.Id);
+                bool switched = switches.TryGetValue(element.Id, out long parameter);
+                bool shown = switched ? values == null || IsShown(parameter, values) : !savedHidden;
+                if (!shown) invisible?.Add(element.Id);
+                bool unhidden = savedHidden && shown;
+                IReadOnlyList<GeoFace>? faces = [];
+                if ((!savedHidden || unhidden) && !shapes.TryGetValue(element.Id, out faces))
+                    shapes.Add(element.Id, faces = WholeFaces(body) is { } whole
+                        ? FamilyCombine.InRegions(whole, face => MaterialOf(document, face)) : null);
                 if (faces == null || unhidden && (faces.Count == 0
                     || FromSymbol(body) && family.Elements.Any(facts => facts.ElementId == element.Id && facts.CutByOwnStep)))
                     return null;
@@ -1012,7 +1032,7 @@ public static class ElementMeshes
                     Drawing: element.RootClassName == FamilyRules.ImportClass);
             }
             if (Finishes(records, judged, family.Elements, carried.ToDictionary(pair => pair.Key, pair => pair.Value.Faces),
-                    face => MaterialOf(document, face)) is not { } finishes) return null;
+                    face => MaterialOf(document, face), invisible) is not { } finishes) return null;
             foreach (var (id, parameter) in finishes) carried[id] = carried[id] with { Material = parameter };
             return (switches, carried);
         }
@@ -1077,9 +1097,11 @@ public static class ElementMeshes
     /// <summary>The parameter that gives each element of <paramref name="drawn"/> its material, for the parameters that the types
     /// store differently. Null where one of them is not known to be what gives all the faces of an element their material: the
     /// element is neither drawn nor a member of combinations that take the same parameter, the family has paint, the faces of the
-    /// saved type do not have the material the parameter gives it, or they would have different ones without it.</summary>
+    /// saved type do not have the material the parameter gives it, or they would have different ones without it. When
+    /// judging one catalogue row, <paramref name="invisible"/> lists elements it does not show and need not paint.</summary>
     internal static Dictionary<int, long>? Finishes(FamilyRecords records, RvtFamilyTypes types,
-        IReadOnlyList<FamilyElementFacts> facts, IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> drawn, Func<GeoFace, int> materialOf)
+        IReadOnlyList<FamilyElementFacts> facts, IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> drawn,
+        Func<GeoFace, int> materialOf, IReadOnlySet<int>? invisible = null)
     {
         var saved = ValuesOf(types.Types[types.CurrentIndex]);
         var finishes = new Dictionary<int, long>();
@@ -1087,6 +1109,7 @@ public static class ElementMeshes
             association.ElementPropertyId == (long)BuiltInParameter.MATERIAL_ID_PARAM).ToList();
         foreach (var association in materials.Where(association => !types.StoredAlike.Contains(association.FamilyParameterId)))
         {
+            if (invisible?.Contains(association.ElementId) == true) continue;
             // Which faces the paint is on is not read here: paint on a part of a combination is in the record of the part.
             if (records.HasPaint) return null;
             if (!drawn.TryGetValue(association.ElementId, out var faces))

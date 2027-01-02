@@ -2454,6 +2454,24 @@ public partial class FamilyTypeProgramTests
             document.RawData.FamilyCatalog.Data!.Prepared!.StoredShape!.Value!));
     }
 
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ThePageUsesEachCatalogueRowsOwnVisibilityAndFinish(bool repaintOnly)
+    {
+        var (document, _) = FamilySavedShapeTests.Catalogued(
+            ",Shown##OTHER##,Cap##OTHER##,Width##LENGTH##FEET\nrepainted,0,Brass,3\nshown,1,Steel,3\nshown,0,Steel,3",
+            painted: false, untriangulated: 0, hiddenStyle: FamilySavedShapeTests.OtherMaterial);
+        int[] indexes = repaintOnly ? [0] : [0, 1, 2];
+        var program = ElementMeshes.BuildCatalogTypeProgram(document, indexes, Scale);
+        Assert.True(program.Data != null, program.Refusal?.Detail);
+        var page = Run(program.Data!);
+        Assert.Null(page[0].Refusal);
+        Assert.Equal(12, page[0].Elements!.SelectMany(element => element.Meshes).Sum(mesh => mesh.Indices.Length / 3));
+        var expected = indexes.Select(index => ElementMeshes.ComputeCatalogType(document, index, smooth: true)).ToList();
+        Assert.Equal(repaintOnly ? 1 : 2, Compare(expected, page, "synthetic", document.RawData.FamilyCatalog!.Data!.Prepared!));
+    }
+
     // The types of a catalogue are computed by the page as by C#, and a refused row is refused there too.
     [SkippableFact]
     public void TheTypesOfACatalogueAreComputedByThePageAsInCSharp()
