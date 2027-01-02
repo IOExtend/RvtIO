@@ -1777,7 +1777,7 @@ public class SceneParametersTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void EqualPropertiesAreOneObjectOnlyWhenAsked(bool shareEqual)
+    public void EqualPropertiesShareOnlyImmutableStringsWhenAsked(bool shareEqual)
     {
         static Element Wall(int id, double offset) => new()
         {
@@ -1789,9 +1789,11 @@ public class SceneParametersTests
         var read = walls.Select(wall => parameters.Read(wall, isType: false)).ToList();
         Assert.Equal(["381 mm", "381 mm", "762 mm"], read.Select(properties => properties[0].Value.Text));
         Assert.All(read, properties => Assert.Equal("revit:bip:" + (int)BuiltInParameter.WALL_BASE_OFFSET, properties[0].Key));
-        Assert.Equal(shareEqual, ReferenceEquals(read[0][0], read[1][0]));
+        Assert.NotSame(read[0][0], read[1][0]);
         Assert.NotSame(read[0][0], read[2][0]);
-        Assert.Equal(shareEqual, ReferenceEquals(read[0][1], read[2][1]));
+        Assert.NotSame(read[0][1], read[2][1]);
+        Assert.Equal(shareEqual, ReferenceEquals(read[0][0].Value.Text, read[1][0].Value.Text));
+        Assert.Equal(shareEqual, ReferenceEquals(read[0][0].Key, read[2][0].Key));
     }
 
     private const int Family = 320, Symbol = 321, Instance = 322, Roof = 323;

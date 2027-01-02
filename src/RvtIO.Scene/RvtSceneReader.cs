@@ -79,7 +79,6 @@ public static class RvtSceneReader
     /// <summary>Reads a scene and keeps its triangle buffers, intermediate faces, waiting geometry records and
     /// element parameters in a separate temporary stream.
     /// The caller owns that stream and keeps it open until the scene is no longer needed.</summary>
-    /// <remarks>Equal properties of the scene are one <see cref="SceneProperty"/> object: do not change it in place.</remarks>
     /// <param name="stream">The readable, seekable RVT input.</param>
     /// <param name="options">The options of the read, including the required model key.</param>
     /// <param name="triangleScratch">An empty, readable, writable, seekable stream distinct from the input

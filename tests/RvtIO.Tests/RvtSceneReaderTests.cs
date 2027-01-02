@@ -1835,8 +1835,9 @@ public class RvtSceneReaderTests
     }
 
     [Fact]
-    public void AReadIntoScratchSharesEqualProperties()
+    public void ScratchAndInMemoryInstancePropertiesRemainIndependentlyEditable()
     {
+        using var stream = new MemoryStream();
         Element Wall(int id, string rating, params Parameter[] own) => new()
         {
             Id = id, UniqueId = "w" + id, Parameters = [Length(910, "Clear height", 10.5), User(900, "Fire rating", rating), .. own],
@@ -1852,17 +1853,21 @@ public class RvtSceneReaderTests
                 Elements = [.. info.Elements.Select(element => new ElementMesh { ElementId = element.Id, Meshes = [Triangle(0, 0, 0)] })],
             };
             return RvtSceneReader.Map(RvtDocument.FromInfo(info), meshes, "m",
-                scratch: intoScratch ? new SceneMeshScratch(new MemoryStream()) : null).Document;
+                scratch: intoScratch ? new SceneMeshScratch(stream) : null).Document;
         }
-        var shared = Read(intoScratch: true);
-        Assert.Equal(SceneJson.Write(Read(intoScratch: false)), SceneJson.Write(shared));
+        var stored = Read(intoScratch: true);
+        var inMemory = Read(intoScratch: false);
+        Assert.Equal(SceneJson.Write(inMemory), SceneJson.Write(stored));
 
-        var sets = shared.PropertySets.Select(set => set.Properties).ToArray();
-        Assert.Same(sets[0][0], sets[2][0]);
-        Assert.Same(sets[0][1], sets[1][1]);
-        Assert.NotSame(sets[0][1], sets[2][1]);
-        Assert.NotSame(sets[1][1], sets[1][2]);     // another parameter with the same name and text
-        Assert.NotSame(Read(intoScratch: false).PropertySets[0].Properties[0], sets[0][0]);
+        foreach (var scene in new[] { stored, inMemory })
+        {
+            var sets = scene.PropertySets.Select(set => set.Properties).ToArray();
+            Assert.Equal("EI 60", sets[0][1].Value.Text);
+            sets[0][1].Value = SceneValue.FromText("EI 90");
+            Assert.Equal("EI 90", sets[0][1].Value.Text);
+            Assert.Equal("EI 60", sets[1][1].Value.Text);
+            Assert.NotSame(sets[1][1], sets[1][2]); // another parameter with the same name and text
+        }
     }
 
     [Fact]

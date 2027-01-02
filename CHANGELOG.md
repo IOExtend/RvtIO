@@ -117,7 +117,7 @@ API between minor releases.
 
 - Full JSON dumps (`--json-full` and `--full-json`) omit indentation by default. Add `--json-indent` for the previous formatting; JSON values and order are unchanged (#491).
 - Building a scene keeps less in memory: tables only the record walk needs are released after it, elements create their part and
-  location fields when these are used, equal properties, shapes and transforms are shared, and with scratch storage the geometry
+  location fields when these are used, equal property strings, shapes and transforms are shared, and with scratch storage the geometry
   waits there. The elements, geometry and exports stay the same.
 - A refused edit of a wall's height or offsets names the condition that was not met, such as Room Bounding in a project with
   rooms, an allowed end join, or an element that depends on the wall. Before, several conditions shared one message. Refusal

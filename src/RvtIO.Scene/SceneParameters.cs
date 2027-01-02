@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.InteropServices;
 using IOScene;
 using RvtIO.BuiltIns;
 using RvtIO.Compact;
@@ -14,15 +13,16 @@ namespace RvtIO.Scene;
 internal sealed partial class SceneParameters
 {
     private readonly RvtDocument _document;
-    private readonly Dictionary<(int Id, string Name, string Text), SceneProperty>? _shared;
+    private readonly HashSet<string>? _sharedText;
+    private readonly Dictionary<int, string>? _sharedKeys;
 
     /// <param name="document">The document.</param>
-    /// <param name="shareEqual">Nearly all properties of a large model repeat, and each would hold its own object, key and text.
-    /// Equal properties are one object then, for reads into scratch, made for models that hardly fit in memory.</param>
+    /// <param name="shareEqual">Reuse immutable captions, keys and values on scratch reads without sharing mutable properties.</param>
     internal SceneParameters(RvtDocument document, bool shareEqual = false)
     {
         _document = document;
-        _shared = shareEqual ? new() : null;
+        _sharedText = shareEqual ? new(StringComparer.Ordinal) : null;
+        _sharedKeys = shareEqual ? new() : null;
 #if !RVTIO_NATIVE_CORE
         _gate = CompactValueGate.ForLayout(document.RawData.GeometryUndecoded);
 #endif
@@ -56,15 +56,7 @@ internal sealed partial class SceneParameters
     internal List<SceneProperty> Read(Element element, bool isType)
     {
         var properties = new List<SceneProperty>();
-        void Add(int id, string name, string text)
-        {
-            if (_shared == null) properties.Add(Property(id, name, text));
-            else
-            {
-                ref var property = ref CollectionsMarshal.GetValueRefOrAddDefault(_shared, (id, name, text), out _);
-                properties.Add(property ??= Property(id, name, text));
-            }
-        }
+        void Add(int id, string name, string text) => properties.Add(Property(id, name, text));
 
         // Built-in parameters can share a caption and a text, and each has its own key. Only a repeated entry of one of them is left out.
         var written = new HashSet<(int Id, string Text)>();
@@ -204,12 +196,24 @@ internal sealed partial class SceneParameters
     private static bool PlacementAllowsHostHeights(Element element) => element.InstanceIsAdaptiveComponent != true
         && !(element.InstanceReferenceCount is > 0 && element.InstanceUsesOffsetPosition == true);
 
-    private static SceneProperty Property(int id, string name, string text) => new()
+    private SceneProperty Property(int id, string name, string text)
     {
-        Name = name,
-        Key = id < 0 ? "revit:bip:" + id.ToString(CultureInfo.InvariantCulture) : null,
-        Value = SceneValue.FromText(text),
-    };
+        string? key = null;
+        if (id < 0 && (_sharedKeys == null || !_sharedKeys.TryGetValue(id, out key)))
+        {
+            key = "revit:bip:" + id.ToString(CultureInfo.InvariantCulture);
+            _sharedKeys?.Add(id, key);
+        }
+        return new() { Key = key, Name = ShareText(name), Value = SceneValue.FromText(ShareText(text)) };
+    }
+
+    private string ShareText(string text)
+    {
+        if (_sharedText == null) return text;
+        if (_sharedText.TryGetValue(text, out var shared)) return shared;
+        _sharedText.Add(text);
+        return text;
+    }
 
     /// <summary>The caption Revit shows, else the name the reader has; null for a parameter of the file whose name is not known.</summary>
     private string? Caption(Parameter parameter)
