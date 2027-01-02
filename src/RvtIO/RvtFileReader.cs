@@ -5814,6 +5814,7 @@ public partial class RvtFileReader
             if (!overlapGeometry && !decodedByTheWalk) BlockParser.ApplyPendingGReps(state, secondPassGReps, unreadable, progress: geometryProgress);
         }
         if (decodedByTheWalk) state.CollectedGReps = [firstPassGReps, secondPassGReps];
+        state.ReleaseParamTexts();
         Lap("second parse pass");
         bool deferGeometry = overlapGeometry && (firstPassGReps.Count > 0 || secondPassGReps.Count > 0);
         if (!deferGeometry) diag?.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements");

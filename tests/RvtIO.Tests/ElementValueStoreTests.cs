@@ -131,6 +131,46 @@ public class ElementValueStoreTests
         Assert.False(state.TryReadParamStrings(2, out _));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BlockScanReleasesOverwrittenTextsAndKeepsTheFinalValue(bool repeatText)
+    {
+        const int count = 5000;
+        const uint owner = 123, parameter = 456;
+        // Header + one user-parameter entry with a fixed-length UTF-16 value.
+        const int bodySize = 26;
+        var chunk = new byte[count * (16 + bodySize)];
+        for (int i = 0; i < count; i++)
+        {
+            int start = i * (16 + bodySize);
+            BitConverter.GetBytes(owner).CopyTo(chunk, start);
+            BitConverter.GetBytes(bodySize).CopyTo(chunk, start + 8);
+            BitConverter.GetBytes(0x0702).CopyTo(chunk, start + 12);
+            BitConverter.GetBytes(uint.MaxValue).CopyTo(chunk, start + 16);
+            BitConverter.GetBytes(parameter).CopyTo(chunk, start + 20);
+            BitConverter.GetBytes((ushort)4).CopyTo(chunk, start + 30);
+            System.Text.Encoding.Unicode.GetBytes(repeatText ? "same" : i.ToString("D4", System.Globalization.CultureInfo.InvariantCulture))
+                .CopyTo(chunk, start + 34);
+        }
+        using var scratch = new MemoryStream();
+        var state = new ParsingState
+        {
+            KeepExportProvenance = false,
+            Chunks = new PartitionChunks(new PartitionChunks.Backing(scratch)),
+            NonRecordChunks = [chunk],
+            AllKnownIds = [owner],
+        };
+
+        RvtFileReader.ParseBlocks(state, diag: null);
+        Assert.Equal(repeatText ? "same" : "4999", Assert.Single(state.ElemParamStrings[owner]).Value);
+        Assert.Empty(state.ParamTexts);
+        state.ArchiveElementValues();
+        Assert.Empty(state.ElemParamStrings);
+        Assert.True(state.TryReadParamStrings(owner, out var values));
+        Assert.Equal(repeatText ? "same" : "4999", values[parameter]);
+    }
+
     private sealed class MeasuredScratch : MemoryStream
     {
         internal int BytesRead { get; private set; }

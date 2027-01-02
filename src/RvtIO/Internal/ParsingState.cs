@@ -340,7 +340,14 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, Dictionary<uint, string>> ElemParamStrings { get; set; } = new();
     /// <summary>The distinct texts of <see cref="ElemParamStrings"/> while the blocks are scanned: millions of values of a large
     /// model repeat a few hundred texts.</summary>
-    internal HashSet<string> ParamTexts { get; } = new(StringComparer.Ordinal);
+    internal HashSet<string> ParamTexts { get; private set; } = new(StringComparer.Ordinal);
+
+    // The value rows already hold their canonical strings. Only the scan still needs the lookup or its capacity.
+    internal void ReleaseParamTexts()
+    {
+        if (ParamTexts.Count > 0) ParamTexts = new(StringComparer.Ordinal);
+    }
+
     public Dictionary<uint, Dictionary<int, int>> ElemBipInts { get; set; } = new();
     internal ElementValueStore<int, double>? StoredBipDoubles { get; private set; }
     private ElementValueStore<int, int>? storedBipInts;
