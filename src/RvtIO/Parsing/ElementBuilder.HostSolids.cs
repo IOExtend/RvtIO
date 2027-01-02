@@ -142,7 +142,7 @@ internal static partial class ElementBuilder
             {
                 // A floor that is one tilted plate of that width has exact quantities too.
                 if (sizes == null && recordClass == "Floor" && cuts is HostCutSteps { MayCutOutline: false })
-                    sizes = SlopedSlabSizes(geometry, volume);
+                    sizes = SlopedSlabSizes(geometry, volume, spaced);
                 sizes = (sizes ?? new(null)) with { Thickness = spaced };
             }
             element.SolidSizes = sizes;
@@ -167,28 +167,55 @@ internal static partial class ElementBuilder
 
     /// <summary>Volume, area and plan perimeter of a tilted flat slab: two parallel caps without holes between vertical sides.
     /// Revit measures the perimeter of a sloped floor in plan.</summary>
-    private static HostSolidSizes? SlopedSlabSizes(GeometryData geometry, double? volume)
+    private static HostSolidSizes? SlopedSlabSizes(GeometryData geometry, double? volume, double spacing)
     {
         if (volume == null || geometry.BrepSolids is not { Count: 1 }) return null;
         bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
-        var caps = new List<(double[] Normal, double Area, double Perimeter)>();
+        double[]? axis = null, firstOrigin = null, secondOrigin = null;
+        List<(List<double[]> Ring, bool Reverse)> first = [], second = [];
+        double firstArea = 0, secondArea = 0;
+        double minZ = double.PositiveInfinity, maxZ = double.NegativeInfinity;
         foreach (var face in geometry.ReadFaces)
         {
-            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) continue;
+            // A partly drawn shell cannot supply both complete caps.
+            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) return null;
             if (!face.PlaneSurface || face.CurvedSurface || BrepMeasures.FaceUnitNormal(face) is not { } normal) return null;
             if (Math.Abs(normal[2]) <= 1e-7) continue;
             if (face.InnerVertices is { Count: > 0 } || face.OuterVertices is not { Count: >= 3 } loop
-                || Math.Abs(normal[2]) > 1 - 1e-7 && IsLevelCap(face)
-                || BrepMeasures.NetFaceArea(face) is not { } area) return null;
-            double perimeter = 0;
-            for (int i = 0; i < loop.Count; i++)
-                perimeter += double.Hypot(loop[(i + 1) % loop.Count][0] - loop[i][0], loop[(i + 1) % loop.Count][1] - loop[i][1]);
-            caps.Add((normal, area, perimeter));
+                || BrepMeasures.NetFaceArea(face) is not double area || !double.IsFinite(area)) return null;
+            axis ??= normal;
+            firstOrigin ??= loop[0];
+            double parallel = normal[0] * axis[0] + normal[1] * axis[1] + normal[2] * axis[2];
+            if (!(Math.Abs(parallel) > 1 - 1e-10)) return null;
+
+            double offset = Offset(loop[0], firstOrigin, axis);
+            bool onFirst = Math.Abs(offset) <= SlabLevelTolerance;
+            if (!onFirst && Math.Abs(Math.Abs(offset) - spacing) > SlabLevelTolerance) return null;
+            var origin = onFirst ? firstOrigin : (secondOrigin ??= loop[0]);
+            // Check all vertices against one representative plane, not just each face's normal or first vertex.
+            foreach (var point in loop)
+                if (!(Math.Abs(Offset(point, origin, axis)) <= SlabLevelTolerance)) return null;
+            if (onFirst)
+            {
+                first.Add((loop, normal[2] < 0));
+                firstArea += area;
+                ExtendZ(loop, ref minZ, ref maxZ);
+            }
+            else
+            {
+                second.Add((loop, normal[2] < 0));
+                secondArea += area;
+            }
         }
-        if (caps is not [var first, var second]
-            || !(Math.Abs(first.Normal[0] * second.Normal[0] + first.Normal[1] * second.Normal[1] + first.Normal[2] * second.Normal[2]) > 1 - 1e-10)
-            || Math.Abs(first.Area - second.Area) > 1e-6 || Math.Abs(first.Perimeter - second.Perimeter) > 1e-6) return null;
-        return new(volume, first.Area, first.Perimeter) { Only2022 = true };
+        if (axis == null || Math.Abs(axis[2]) > 1 - 1e-7 && maxZ - minZ <= SlabLevelTolerance
+            || !(Math.Abs(firstArea - secondArea) <= 1e-6)
+            || BrepMeasures.PlanBoundaryLength(first) is not double perimeter
+            || BrepMeasures.PlanBoundaryLength(second) is not double other
+            || !(Math.Abs(perimeter - other) <= 1e-6)) return null;
+        return new(volume, firstArea, perimeter) { Only2022 = true };
+
+        static double Offset(double[] point, double[] origin, double[] axis) =>
+            (point[0] - origin[0]) * axis[0] + (point[1] - origin[1]) * axis[1] + (point[2] - origin[2]) * axis[2];
     }
 
     // The stored width of the layers of the type, where the parallel faces of the body are exactly that far apart.

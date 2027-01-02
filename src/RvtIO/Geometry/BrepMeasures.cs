@@ -66,6 +66,51 @@ internal static class BrepMeasures
         return length;
     }
 
+    private readonly record struct BoundaryPoint(double X, double Y, double Z);
+
+    // Coplanar faces wound in the same direction share oppositely directed seams. Measure only the single outside loop;
+    // a second loop can be a hole even when no individual face has inner rings.
+    internal static double? PlanBoundaryLength(IReadOnlyList<(List<double[]> Ring, bool Reverse)> faces)
+    {
+        var edges = new Dictionary<(BoundaryPoint From, BoundaryPoint To), bool>();
+        foreach (var (ring, reverse) in faces)
+        {
+            var a = Point(ring[^1]);
+            foreach (var point in ring)
+            {
+                var b = Point(point);
+                if (a != b)
+                {
+                    var (from, to) = reverse ? (b, a) : (a, b);
+                    if (edges.TryGetValue((to, from), out bool paired))
+                    {
+                        if (paired) return null;
+                        edges[(to, from)] = true;
+                    }
+                    else if (!edges.TryAdd((from, to), false)) return null;
+                }
+                a = b;
+            }
+        }
+        var next = new Dictionary<BoundaryPoint, BoundaryPoint>();
+        foreach (var (edge, paired) in edges)
+            if (!paired && !next.TryAdd(edge.From, edge.To)) return null;
+        if (next.Count < 3) return null;
+
+        var start = next.First().Key;
+        var current = start;
+        double length = 0;
+        while (next.Remove(current, out var end))
+        {
+            length += double.Hypot(end.X - current.X, end.Y - current.Y);
+            current = end;
+        }
+        return current == start && next.Count == 0 && double.IsFinite(length) ? length : null;
+
+        // Do not weld close but distinct edges: a narrow hole is still a hole.
+        static BoundaryPoint Point(double[] point) => new(point[0], point[1], point[2]);
+    }
+
     /// <summary>Face area with its inner loops subtracted; null when the face has no outer loop.</summary>
     internal static double? NetFaceArea(GeoFace face)
     {

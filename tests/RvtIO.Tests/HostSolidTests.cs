@@ -330,6 +330,58 @@ public class HostSolidTests
     }
 
     [Theory]
+    [InlineData(0.00025)]
+    [InlineData(0.1)]
+    public void SlopedFloorWithSplitCapsKeepsItsSceneQuantities(double slope)
+    {
+        // Join two half plates without their interface. The cap seam and the side subdivisions share actual edges.
+        var geometry = Box(5, 4, 1, volume: 20);
+        var right = Box(5, 4, 1, volume: 20);
+        geometry.Faces.RemoveAt(3);
+        right.Faces.RemoveAt(5);
+        foreach (var point in right.Faces.SelectMany(face => face.OuterVertices!)) point[0] += 5;
+        geometry.Faces.AddRange(right.Faces);
+        geometry.Faces[0].OuterVertices!.Reverse();
+        geometry.Faces[6].OuterVertices!.Reverse();
+        foreach (var point in geometry.Faces.SelectMany(face => face.OuterVertices!)) point[2] += slope * point[0];
+        geometry.BrepSolids![0].FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList();
+        geometry.NodeMeasures = null; // prove the subdivided shell closes without relying on a stored integral
+        var floor = Measure("Floor", geometry, typeLayers: 1 / Math.Sqrt(1 + slope * slope));
+
+        (string Name, string Text)[] Listed(Element element, string release)
+        {
+            element.SerializedCreatedPhaseId = 9;
+            element.Parameters = [new Parameter { Id = (int)BuiltInParameter.PHASE_CREATED, Value = 9 }];
+            var input = RvtDocument.FromInfo(new RevitFileInfo { Elements = [element], Metadata = new() { RevitVersion = release } });
+            var output = RvtSceneReader.Read(input, new RvtSceneOptions { ModelKey = "m" }).Document;
+            var scene = IOScene.SceneJson.Read(IOScene.SceneJson.Write(output));
+            var product = Assert.Single(scene.Elements);
+            var instance = Assert.Single(scene.PropertySets, set => set.Key == "revit:instance" && product.PropertySetIds.Contains(set.Id));
+            return instance.Properties.Where(property => property.Name is "Volume" or "Area" or "Perimeter" or "Thickness")
+                .Select(property => (property.Name, property.Value.Text)).ToArray();
+        }
+
+        var control = Listed(SlopedFloor(slope: slope), "2022");
+        Assert.Equal(["Volume", "Area", "Perimeter", "Thickness"], control.Select(property => property.Name));
+        Assert.Equal(control, Listed(floor, "2022"));
+        Assert.Equal(["Thickness"], Listed(floor, "2027").Select(property => property.Name));
+    }
+
+    [Theory]
+    [InlineData(false, 12d)]
+    [InlineData(true, null)]
+    public void CoplanarCapBoundaryRejectsAHoleBetweenFaces(bool hole, double? perimeter)
+    {
+        List<(List<double[]> Ring, bool Reverse)> faces = [];
+        static double[] Point(int x, int y) => [x, y, x * 0.125];
+        for (int x = 0; x < 3; x++)
+            for (int y = 0; y < 3; y++)
+                if (!hole || x != 1 || y != 1)
+                    faces.Add(([Point(x, y), Point(x + 1, y), Point(x + 1, y + 1), Point(x, y + 1)], false));
+        Assert.Equal(perimeter, RvtIO.Geometry.BrepMeasures.PlanBoundaryLength(faces));
+    }
+
+    [Theory]
     [InlineData(true, false, false)]
     [InlineData(false, true, false)]
     [InlineData(false, false, null)] // the cuts were not read
