@@ -2108,8 +2108,9 @@ public static class ElementMeshes
             || body?.ExactMappedInstances is not { Count: > 0 } mapped) return false;
         // A drawable placement can be a railing or another element that is not a verified stair component.
         var members = mapped.Select(instance => instance.SymbolId).ToHashSet();
+        // A support that has no geometry is neither mapped nor drawable, so only the components that can be drawn must match.
         return !members.Contains(element.Id) && members.IsSubsetOf(drawableIds)
-            && members.SetEquals(core.Select(component => component.Id));
+            && members.SetEquals(core.Select(component => component.Id).Where(id => members.Contains(id) || drawableIds.Contains(id)));
     }
 
     private static LocationCurve? ModelCurve(Element element)

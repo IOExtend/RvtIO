@@ -683,6 +683,29 @@ public class ElementMeshesTests
     }
 
     [Fact]
+    public void AStairWithAnUndrawableSupportIsListedAsTheGroupOfItsDrawableParts()
+    {
+        var document = MultistoryStair(10);
+        var stair = document.RawData.Elements[0];
+        var railing = document.GetElement(4)!;
+        railing.CategoryId = (int)BuiltInCategory.OST_StairsRailing;
+        railing.SerializedOwningElementId = 1;
+        stair.SerializedOwnElementClassId = 3681;
+        // The support 6 has no geometry: it is neither mapped nor drawable, yet it is a component of the stair.
+        stair.SerializedStairCore = [new(2, 3708), new(3, 3686), new(6, 3686)];
+        stair.Geometry!.ExactMappedInstances = [new() { SymbolId = 2, Transform = Identity }, new() { SymbolId = 3, Transform = Identity }];
+
+        var output = RvtSceneReader.Read(document, new RvtSceneOptions { ModelKey = "m" }).Document;
+        var scene = IOScene.SceneJson.Read(IOScene.SceneJson.Write(output));
+
+        var parents = scene.Elements.ToDictionary(element => element.Id, element => element.ParentId);
+        Assert.Null(parents[4]);
+        Assert.Equal(1, parents[2]);
+        Assert.Equal(1, parents[3]);
+        Assert.True(parents.ContainsKey(1));
+    }
+
+    [Fact]
     public void StairsThatNameEachOtherHaveNoParent()
     {
         var document = MultistoryStair(10);
