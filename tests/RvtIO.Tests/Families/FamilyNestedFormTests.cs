@@ -877,7 +877,8 @@ public class FamilyNestedFormTests
 
     // The loaded family's top edge is a quarter of an ellipse: the host holds the instance, which its saved type resizes, as faces
     // of that ellipse cut into pieces, with no exact surface; a face between the same two rims that is straight is a cone.
-    private static RvtDocument ResizedEllipse(int pieces)
+    // The file says of its patches that they are curved.
+    private static RvtDocument ResizedEllipse(int pieces, bool curved = true)
     {
         var loaded = SyntheticRevolution.Ellipsed();
         loaded = loaded with { Revolutions = [loaded.Revolutions![0] with { Id = Form }] };
@@ -904,17 +905,19 @@ public class FamilyNestedFormTests
         {
             var placed = Placed(face);
             if (key is { Kind: FamilyFaceKind.Side, Segment: 1 }) placed.Surface = round;
+            placed.CurvedSurface = curved && key is { Kind: FamilyFaceKind.Side, Segment: 1 or 2 };
             return placed;
         }));
         return document;
     }
 
     [Theory]
-    [InlineData(2)]
-    [InlineData(4)]
-    public void AnEllipseTheHostCutsInPiecesIsComputed(int pieces)
+    [InlineData(2, true)]
+    [InlineData(4, true)]
+    [InlineData(4, false)]
+    public void AnEllipseTheHostCutsInPiecesIsComputed(int pieces, bool curved)
     {
-        var computed = ElementMeshes.ComputeFamilyType(ResizedEllipse(pieces), 1);
+        var computed = ElementMeshes.ComputeFamilyType(ResizedEllipse(pieces, curved), 1);
 
         Assert.True(computed.Refusal == null, computed.Refusal?.Detail);
     }

@@ -1309,23 +1309,8 @@ internal static class FamilyNested
             var mine = owned[turn];
             var faces = mine.Select(i => back[i]).ToList();
             var representatives = new Dictionary<FamilyFaceKey, GeoFace>();
-            bool IsEllipse(FamilyFaceKey key) => key.Kind == FamilyFaceKind.Side && revolution.Arcs?[key.Loop][key.Segment] is { RadiusV: not null };
-            // The distances from the axis and the positions along it of the corners of the patches of each ellipse: where they all lie on
-            // one straight line of the profile (only on the rims) they are as much a cone as the ellipse.
-            var turned = new Dictionary<FamilyFaceKey, List<(double R, double V)>>();
-            void Note(FamilyFaceKey key, GeoFace face)
-            {
-                int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
-                double centre = solution.Positions[revolution.AxisPosition], plane = solution.Positions[revolution.PlanePosition];
-                if (!turned.TryGetValue(key, out var corners)) turned[key] = corners = [];
-                corners.AddRange(face.OuterVertices!.Select(p => (Math.Sqrt(Math.Pow(p[across] - centre, 2) + Math.Pow(p[normal] - plane, 2)), p[axis])));
-            }
-            static bool Bulges(List<(double R, double V)> corners)
-            {
-                var (a, b) = (corners[0], corners.MaxBy(c => Math.Abs(c.R - corners[0].R) + Math.Abs(c.V - corners[0].V)));
-                double length = Math.Sqrt(Math.Pow(b.R - a.R, 2) + Math.Pow(b.V - a.V, 2));
-                return length > SavedTolerance && corners.Any(c => Math.Abs((b.R - a.R) * (c.V - a.V) - (b.V - a.V) * (c.R - a.R)) / length > SavedTolerance);
-            }
+            // The patches of each ellipse.
+            var turned = new Dictionary<FamilyFaceKey, List<GeoFace>>();
             bool Patch(FamilyFaceKey key, GeoFace face, bool flat)
             {
                 var original = held[mine[faces.IndexOf(face)]];
@@ -1333,12 +1318,12 @@ internal static class FamilyNested
                     && !sameFinish(revolution.ElementId, key, representatives[key], original)) return false;
                 // Without matching loops a curved patch needs an exact surface, not just corners on the rims. The file has no exact
                 // surface for a turned ellipse: its patches are held to the profile alone, every corner on the ellipse (Match), and
-                // together they must leave the straight line between the rims.
-                if (IsEllipse(key)) Note(key, face);
-                return (flat || original.Surface != null || IsEllipse(key)) && matchesSurface(revolution.ElementId, key, original);
+                // together they must have a corner between the rims, as on the rims alone they are as much a cone.
+                if (IsEllipse(revolution, key) && !turned.TryAdd(key, [face])) turned[key].Add(face);
+                return (flat || original.Surface != null || IsEllipse(revolution, key)) && matchesSurface(revolution.ElementId, key, original);
             }
             if (FamilyRevolutionBuilder.Match(revolution, solution.Positions, faces, patch: Patch) == null) return null;
-            if (!turned.Values.All(Bulges)) return null;
+            if (!turned.All(side => FamilyRevolutionBuilder.LeavesRims(revolution, solution.Positions, side.Key, side.Value))) return null;
             foreach (var (key, face) in representatives) result.Add((revolution.ElementId, key), face);
         }
         // Even one strip can reach both rims. Every edge, including split edges, must have a second incident patch.
@@ -1362,6 +1347,9 @@ internal static class FamilyNested
         return result;
     }
 
+    private static bool IsEllipse(FamilyRevolution revolution, FamilyFaceKey key) =>
+        key.Kind == FamilyFaceKind.Side && revolution.Arcs?[key.Loop][key.Segment] is { RadiusV: not null };
+
     // Matching loops suffice for faceted copies, but must not override surface evidence on any patch.
     internal static Func<int, FamilyFaceKey, GeoFace, bool> SurfaceCheck(NestedSolution solution, FamilyPlacement placement,
         IReadOnlyList<(int ElementId, FamilyFaceKey Key, GeoFace Face)> built)
@@ -1377,7 +1365,9 @@ internal static class FamilyNested
 
         bool Matches(int element, FamilyFaceKey key, GeoFace face)
         {
-            if (!turns.ContainsKey(element) || face.Surface == null && !face.CurvedSurface) return true;
+            if (!turns.TryGetValue(element, out var turn)) return true;
+            // The file has no exact surface for a turned ellipse: whoever matches its patches holds their corners to the profile.
+            if (face.Surface == null && (!face.CurvedSurface || IsEllipse(turn, key))) return true;
             // A dome can share the entire rim of a disc without lying in its plane.
             return face.Surface is { } surface && samples.Contains((element, key)) && samples[(element, key)].All(point =>
                 surface.TryLocate(point, out var nearest, out _, out _, out _)

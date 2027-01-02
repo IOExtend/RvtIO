@@ -632,6 +632,17 @@ internal static class FamilyRevolutionBuilder
         return Surfaces(flat, now).Where(surface => !surface.Flat).Select(surface => surface.Key);
     }
 
+    /// <summary>Whether a corner of the faces <see cref="Match"/> gave the side <paramref name="key"/> lies along the axis away from
+    /// both circles the side runs between. A corner at one of those circles can lie inside it, on a chord, and tells no curve from a
+    /// straight line.</summary>
+    internal static bool LeavesRims(FamilyRevolution revolution, IReadOnlyList<double> positions, FamilyFaceKey key, IEnumerable<GeoFace> faces)
+    {
+        var (flat, now) = Flatten(revolution, positions);
+        var side = Surfaces(flat, now).Single(surface => surface.Key == key);
+        return (revolution.Lean == 0 ? faces : CarryFaces(revolution, positions, faces, toFlat: true)).SelectMany(face => face.OuterVertices!)
+            .Any(corner => Math.Abs(corner[flat.Axis] - side.Start.V) > Tolerance && Math.Abs(corner[flat.Axis] - side.End.V) > Tolerance);
+    }
+
     private static List<Surface> Surfaces(FamilyRevolution revolution, IReadOnlyList<double> positions)
     {
         var profiles = Profiles(revolution, positions);
