@@ -120,8 +120,8 @@ internal static partial class ElementBuilder
             bool sweptWidth = state.OwnSourceSweptBasicWallTypes.Contains((uint)typeId);
             if (width == null && state.WallTypeSweptGridWidthFeet.TryGetValue((uint)typeId, out double swept))
                 (width, sweptWidth) = (swept, true);
-            // A swept grid can span the end planes by coincidence. Only use it across a decoded drive line.
-            (double X, double Y)? axis = sweptWidth ? WallDriveDirection(state, (uint)element.Id) : null;
+            // End planes can happen to be the type width apart, even for a basic wall.
+            var axis = WallDriveDirection(state, (uint)element.Id);
             // A curtain wall type has neither a basic wall width nor layers, and Revit lists no Volume for its wall.
             if (width != null || (state.CompoundLayers.GetValueOrDefault((uint)typeId)?.Sum(layer => layer.ThicknessFt) > 0))
             {
@@ -483,7 +483,7 @@ internal static partial class ElementBuilder
         double larger = Math.Max(wall.Low, wall.High);
         bool uneven = evenSidesOnly && Math.Abs(wall.High - wall.Low) > 1e-6;
         if (uneven && (!cutsKnown || wall.Open)) return null;
-        if (wall.Planes != 2) return !wall.Open && !tilted ? (larger, false) : null;
+        if (wall.Planes != 2) return axis != null && !wall.Open && !tilted ? (larger, false) : null;
         return (larger, uneven);
 
         static bool IsParallel(double[] a, double[] b) => Math.Abs(a[0] * b[0] + a[1] * b[1]) > 1 - 1e-6;

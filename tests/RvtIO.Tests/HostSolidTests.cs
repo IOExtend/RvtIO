@@ -76,6 +76,32 @@ public class HostSolidTests
     }
 
     [Theory]
+    [InlineData(1, 1, true, null)]
+    [InlineData(1.25, 1, true, null)]
+    [InlineData(1, 1, false, null)]
+    [InlineData(1, 0.5, true, 7d)]
+    public void BasicWallWidthIsMeasuredAcrossTheDriveLineNotBetweenSteppedEnds(double length, double width, bool drive, double? area)
+    {
+        // Extrude a stepped XZ profile through half a foot of wall thickness.
+        (double X, double Z)[] profile = [(0, 0), (length, 0), (length, 4), (0.75, 4), (0.75, 8), (0, 8)];
+        double[] Point(int i, double y) => [profile[i].X, y, profile[i].Z];
+        var faces = new List<GeoFace>
+        {
+            new() { PlaneSurface = true, OuterVertices = Enumerable.Range(0, 6).Select(i => Point(i, 0)).ToList() },
+            new() { PlaneSurface = true, OuterVertices = Enumerable.Range(0, 6).Reverse().Select(i => Point(i, 0.5)).ToList() },
+        };
+        for (int i = 0; i < 6; i++)
+        {
+            int next = (i + 1) % 6;
+            faces.Add(new() { PlaneSurface = true, OuterVertices = [Point(next, 0), Point(i, 0), Point(i, 0.5), Point(next, 0.5)] });
+        }
+        var solid = new GeometryData { Faces = faces, BrepSolids = [new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, faces.Count)] }] };
+        var wall = Measure("SWall", solid, width: width, hasDriveLine: drive);
+        Assert.Equal(2 * (length + 0.75), wall.SolidSizes!.Volume!.Value, 6);
+        Assert.Equal(area, wall.SolidSizes.Area);
+    }
+
+    [Theory]
     [InlineData(0.5, 1, 8d)]
     [InlineData(0.5, 0.5, 8d)]
     [InlineData(0, 1, null)]
@@ -195,7 +221,7 @@ public class HostSolidTests
         if (opening) wall.Faces[2].InnerVertices = [[[4, 0, 2], [6, 0, 2], [6, 0, 3], [4, 0, 3]]];
         if (tilted) wall.Faces.Add(new GeoFace { PlaneSurface = true, OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 0.5, 0.1], [0, 0.5, 0.1]] });
         wall.BrepSolids![0].FaceIndices = Enumerable.Range(0, wall.Faces.Count).ToList();
-        double? area = Measure("SWall", wall, width: 1).SolidSizes!.Area;
+        double? area = Measure("SWall", wall, width: 1, hasDriveLine: true).SolidSizes!.Area;
         Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
     }
 
@@ -208,7 +234,7 @@ public class HostSolidTests
         wall.Faces[4].OuterVertices = [[9, 1, 0], [0, 1, 0], [0, 1, 8], [9, 1, 8]];
         wall.Faces.Add(new GeoFace { PlaneSurface = true, OuterVertices = [[0, 0.5, 0], [10, 0.5, 0], [10, 0.5, 1], [0, 0.5, 1]] });
         wall.BrepSolids![0].FaceIndices = Enumerable.Range(0, wall.Faces.Count).ToList();
-        double? area = Measure("SWall", wall, width: 1, cutout: cutout).SolidSizes!.Area;
+        double? area = Measure("SWall", wall, width: 1, cutout: cutout, hasDriveLine: true).SolidSizes!.Area;
         Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
     }
 
@@ -714,7 +740,7 @@ public class HostSolidTests
 
     private static Element Measure(string recordClass, GeometryData geometry, double width = 0, double? basePoint = 0,
         bool? cutout = false, BuiltInCategory category = BuiltInCategory.OST_Floors, double? layerSum = null, bool releaseRecords = false, double? typeLayers = null,
-        int typeBlocks = 1, int occurrenceBlocks = 1)
+        int typeBlocks = 1, int occurrenceBlocks = 1, bool hasDriveLine = false)
     {
         var element = new Element { Id = 1, NativeRootClassName = recordClass, CategoryId = (int)category, Geometry = geometry };
         if (cutout is { } cut)
@@ -729,6 +755,7 @@ public class HostSolidTests
         }
         var state = new ParsingState();
         state.SystemOccurrenceTypeIds[1] = (occurrenceBlocks, 3524, (int)Type);
+        if (hasDriveLine) state.OwnWallLocationLines[1] = new() { DirectionVector = [1, 0, 0] };
         if (typeLayers is double layer)
             state.HostTypeCompoundStructures[Type] = (typeBlocks, 1915,
                 [new RawCompoundStructureLayer(BitConverter.DoubleToInt64Bits(layer), 0, 0, -1, -1, 0, 0)], null);
