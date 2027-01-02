@@ -46,8 +46,11 @@ internal sealed partial class SceneParameters
                 yield return ((int)BuiltInParameter.HOST_VOLUME_COMPUTED, "Volume", volume);
             if (edited == 0 && sizes.LevelSpan is var (top, bottom))
             {
-                if (Length(top) is { } high) yield return ((int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, "Elevation at Top", high);
-                if (Length(bottom) is { } low) yield return ((int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, "Elevation at Bottom", low);
+                // Each end is judged on its own: a stored elevation stays, and the other end can still be filled from the shape.
+                if (!HasExactQuantity(element, recordClass, parameters, BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP) && Length(top) is { } high)
+                    yield return ((int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, "Elevation at Top", high);
+                if (!HasExactQuantity(element, recordClass, parameters, BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM) && Length(bottom) is { } low)
+                    yield return ((int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, "Elevation at Bottom", low);
             }
         }
 
