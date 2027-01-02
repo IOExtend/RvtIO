@@ -546,6 +546,34 @@ public class FamilyCapEdgeReaderTests
         }
     }
 
+    // On a flipped sketch plane a blend runs against the normal of the sketch, which still counts the ends of its arcs.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ABlendOnAFlippedPlaneRunsAgainstTheNormalOfItsSketch(bool flipped)
+    {
+        string path = TestFiles.Scratch($"blend-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.WriteStraightBlend(path, flipped);
+            using var root = RootStorage.OpenRead(path);
+            int[] owners = [OwnerId, SketchPlaneId, Plane0, ProfileSketchId, PathSketchId, SweepId, .. Enumerable.Range(ProfileLineId, 8)];
+            var elements = owners.ToDictionary(id => id, _ => new Element());
+
+            var records = Assert.IsType<FamilyRecords>(FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null,
+                [Form(SweepId, "BlendElem")]));
+
+            Assert.Empty(records.UnsupportedContent);
+            var blend = Assert.Single(records.Extrusions!);
+            Assert.Equal([0, 0, flipped ? -1.0 : 1], blend.PlaneNormal);
+            Assert.Equal(flipped ? [0, 0, 1.0] : null, blend.SketchNormal);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static FamilyElementFacts Form(int id, string className) =>
         new(id, className, IsForm: true, HasGeometry: true, Cutting: false, ShownInFine: true, HiddenBySavedType: null);
 
@@ -565,7 +593,7 @@ public class FamilyCapEdgeReaderTests
         internal static int ExtrusionHelper, ElementExtrusionHelper, ExtrusionElem, ParamValueDouble, ParamValueSetDouble;
         internal static int CurveHist, CurveHistEntry, RegenSketchCurvesGStep;
         internal static int MaterialElem;
-        internal static int RevolutionElem, RevolutionCurveData, IndexJoinPair;
+        internal static int RevolutionElem, RevolutionCurveData, IndexJoinPair, BlendElem;
     }
 
     private static byte[] BuildSchema(bool withoutMemberTable = false, int thirdPlaneCopies = 1)
@@ -677,6 +705,7 @@ public class FamilyCapEdgeReaderTests
         Ids.RevolutionElem = Add("RevolutionElem", Ids.Element, Ref("m_sketchId", Ids.ElementId));
         Ids.RevolutionCurveData = Add("RevolutionCurveData", null, B("m_axis"));
         Ids.MaterialElem = Add("MaterialElem", Ids.Element, I("m_fill"));
+        Ids.BlendElem = Add("BlendElem", Ids.Element, new Fld("m_sketchIds", 14, 0x10, 0, 2, new Back(Ids.ElementId)));
         return schema.Build();
     }
 
@@ -848,6 +877,59 @@ public class FamilyCapEdgeReaderTests
                 part.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags, block));
         }
 
+        /// <summary>A blend of a unit square up to another, whose two sketches lie on one sketch plane.</summary>
+        internal static void WriteStraightBlend(string path, bool flipped)
+        {
+            byte[] schema = BuildSchema();
+            using var root = RootStorage.Create(path, OpenMcdf.Version.V4);
+            using (var formats = root.CreateStorage("Formats").CreateStream("Latest"))
+                formats.Write(PagedStreamCodec.Encode([], schema));
+            var tags = new PartitionFraming.Tags((ushort)Ids.ContentMarker, (ushort)Ids.ContentKey, (ushort)Ids.SegmentMarker,
+                (ushort)Ids.SegmentCheckback, (ushort)Ids.SignatureMarker);
+            double[][] corners = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];
+            var records = new List<(ulong Owner, ushort ClassTag, byte[] Payload)>
+            {
+                ((ulong)OwnerId, (ushort)Ids.Family, Family()),
+                ((ulong)SketchPlaneId, (ushort)Ids.SketchPlane, SketchPlane(0, flipped)),
+                ((ulong)Plane0, (ushort)Ids.ProfileRefPlane, PlaneRecord(Plane0, -1, -1)),
+                ((ulong)SweepId, (ushort)Ids.BlendElem, Body.Root(b =>
+                {
+                    b.Pointer(Ids.ParamValueSetDouble, set => set.Inline(2, (s, i) =>
+                    {
+                        s.Double(i);
+                        s.Id(i == 0 ? (long)BuiltInParameter.BLEND_START_PARAM : (long)BuiltInParameter.BLEND_END_PARAM);
+                    }));
+                    b.Pointer(Ids.CellList, cells => cells.PointerArray((Ids.GenSweepGStep, step =>
+                    {
+                        step.Inline(4, (s, i) =>
+                        {
+                            s.Int(i);
+                            s.Int(13);
+                            s.Int(i);
+                            s.Int(i);
+                        });
+                        step.Count(0);
+                    })));
+                    b.Id(OwnerId);
+                    b.Id(-1);
+                    b.Bool(false);
+                    b.Id(ProfileSketchId);
+                    b.Id(PathSketchId);
+                })),
+            };
+            foreach (var (sketch, first) in new[] { (ProfileSketchId, ProfileLineId), (PathSketchId, ProfileLineId + 4) })
+            {
+                long[] lines = [.. Enumerable.Range(first, 4).Select(id => (long)id)];
+                records.Add(((ulong)sketch, (ushort)Ids.Sketch, Sketch(sketch, true, [0, 1, 2, 3], lines)));
+                for (int i = 0; i < lines.Length; i++)
+                    records.Add(((ulong)lines[i], (ushort)Ids.CurveElem,
+                        Line(lines[i], sketch, i, corners[i], corners[(i + 1) % 4], nextLine: lines[(i + 1) % 4])));
+            }
+            var block = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, records.ToArray());
+            using var part = root.CreateStorage("Partitions").CreateStream("0");
+            part.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags, block));
+        }
+
         internal static void WriteRevolution(string path, bool withHistory)
         {
             byte[] schema = BuildSchema();
@@ -936,7 +1018,7 @@ public class FamilyCapEdgeReaderTests
 
         // sketchPlaneOn: 0 a reference plane, 1 the plane of a plan view, 2 the plane of something that is no view (a reference plane named
         // as a view plane).
-        private static byte[] SketchPlane(int on) => Body.Root(b =>
+        private static byte[] SketchPlane(int on, bool flipped = false) => Body.Root(b =>
         {
             b.NullPointer();
             b.NullPointer();
@@ -945,7 +1027,7 @@ public class FamilyCapEdgeReaderTests
             b.Bool(false);
             if (on == 0) b.Pointer(Ids.GeomOnPlaneRef, p => { p.Id(Plane0); p.Int(0); p.Int(-1); });
             else b.Pointer(Ids.OnDBViewPlaneRef, p => { p.Id(-1); p.Int(0); p.Int(-1); p.Id(on == 1 ? ViewId : Plane0); });
-            b.Bool(false);
+            b.Bool(flipped);
         });
 
         private static byte[] View() => Body.Root(b =>

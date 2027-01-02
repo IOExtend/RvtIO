@@ -15,6 +15,15 @@ API between minor releases.
 - Scene: structural framing of Revit 2022 files lists `Cut Length`. A member that a structural connection joins now lists none, also for
   Revit 2027.
 - Scene: moments and masses per length with their unit, and `Categorize as` of a wall in a curtain wall cell (Revit 2022).
+- Family types and catalogue rows: an array whose second member is held, and whose stored members look alike and stand at one
+  step, gets the members a type adds beyond the stored ones, up to 100; an array of cutting voids already did.
+- Family types are computed past relations that were refused: an arc of a sweep path that two locked lengths and a held end keep
+  a round corner, a blend drawn on flipped sketch planes, a parameter that gives the height of an instance no element hosts
+  above its level, a circle centred on the path of its sweep, a quarter ellipse whose semi-axes labels give, and a solid of a
+  combination that is not visible and that no parameter switches.
+- Family types: a loaded family whose number and formula disagree keeps the stored number until an input of the formula changes,
+  the formulas of a loaded profile are computed where the host gives some of their inputs, and a paint mark that names a face
+  neither the saved shape nor the type has is left out.
 - Rows of a type catalogue are computed as Revit loads them where they were refused: a formula gives its parameter the value,
   whatever value the cell gives, a parameter the catalogue does not list is that of the current type, the first of the rows of one
   name is the type, and a text is stored without the blanks around it. A size table that lists a size twice gives the first.

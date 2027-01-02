@@ -1,3 +1,5 @@
+using RvtIO.BuiltIns;
+
 namespace RvtIO.Families;
 
 /// <summary>What a dimension or an alignment measures: an element, a tag of its geometry and a sub tag. The sub tag is -1
@@ -371,7 +373,11 @@ internal sealed record FamilyCombinationRecord(int Id, IReadOnlyList<int> Member
 
 /// <summary>A paint mark on a piece of a split face: its material, the face of the combination the piece is of
 /// (<see cref="FamilyCombinationRecord.Faces"/>), and the face splitters whose steps lead to the piece.</summary>
-internal sealed record FamilySplitMark(int Material, int Face, IReadOnlyList<int> Splitters);
+internal sealed record FamilySplitMark(int Material, int Face, IReadOnlyList<int> Splitters)
+{
+    /// <summary>The number the history of the combination gives the marked piece.</summary>
+    public int? Tag { get; init; }
+}
 
 /// <summary>A field of a record of the family that refers to another element.</summary>
 internal sealed record FamilyReferrer(int RecordId, string ClassName, string Field, int TargetId);
@@ -483,6 +489,19 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     IReadOnlyList<FamilyAngularDimension>? AngularDimensions = null, IReadOnlySet<int>? UndrawnForms = null,
     IReadOnlySet<int>? Imports = null, IReadOnlyList<FamilySweepRecord>? Sweeps = null)
 {
+    /// <summary>Whether a parameter gives how far above its level an instance that stands on no element is. The level is known
+    /// only where every level of the document is at one height.</summary>
+    public bool OffsetFromLevel(FamilyInstanceRecord instance, out long parameter, out double level)
+    {
+        (parameter, level) = (0, 0);
+        var given = Associations.Where(association => association.ElementId == instance.Id
+            && association.ElementPropertyId == (long)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM).ToList();
+        var heights = Planes.Where(plane => plane.ClassName == "Level" && plane.Origin.Length == 3).Select(plane => plane.Origin[2]).Distinct().ToList();
+        if (instance.HostId > 0 || instance.Pinned || given is not [var only] || heights is not [var height]) return false;
+        (parameter, level) = (only.FamilyParameterId, height);
+        return true;
+    }
+
     /// <summary>The <see cref="Imports"/> that are free forms.</summary>
     public IReadOnlySet<int> FreeForms { get; init; } = new HashSet<int>();
 
@@ -586,6 +605,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// <summary>The measured parameters that the types are given as the saved type has them: their dimensions hold nothing, and
     /// the places they measure become <see cref="FamilyModel.Measured"/>.</summary>
     public IReadOnlySet<int> AssumedMeasured { get; init; } = new HashSet<int>();
+
+    /// <summary>Whether these are the records of a family loaded into the one that is read.</summary>
+    public bool IsLoadedFamily { get; init; }
 
     /// <summary>The branch whose records are turned into a frame of its own, null for a family without one.</summary>
     public FamilyTurnedSet? Turned { get; init; }

@@ -140,7 +140,7 @@ internal static class FamilyCutForms
         {
             // Checked before any member is placed: a count is a resource a type gives.
             if (array.Count(values) is not int count || count <= array.Stored) continue;
-            if (!array.Cutter || array.LastHeld || array.Stored < 2 || count > FamilyArrayPlace.MaxCutterMembers) return No($"count of array {array.ArrayId}");
+            if (!array.Cutter || array.LastHeld || array.Stored < 2 || count > FamilyArrayPlace.MaxExtendedMembers) return No($"count of array {array.ArrayId}");
             var members = cutters.Where(cutter => cutter.Placement.Array?.ArrayId == array.ArrayId)
                 .OrderBy(cutter => cutter.Placement.Array!.Index).ToList();
             if (members.Count != array.Stored || !members.Select(member => member.Placement.Array!.Index).SequenceEqual(Enumerable.Range(0, array.Stored)))

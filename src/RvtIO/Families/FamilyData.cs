@@ -159,7 +159,7 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
             is { } moved ? new("unsupported-construct", moved.Detail) : null;
     }
 
-    /// <summary>The refusal of a type that gives an array a count the file does not store the members for
+    /// <summary>The refusal of a type that gives an array a count whose members are not known
     /// (<see cref="FamilyArrayPlace"/>); null when it gives none such. Where the type hides every member of an array, any count
     /// Revit has an array of is taken: it shows none of them. Not where another count would move a member that a relation reads
     /// (<see cref="FamilyArrayPlace.BetweenRead"/>), which would move what is tied to it.</summary>

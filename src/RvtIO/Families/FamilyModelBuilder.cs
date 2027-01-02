@@ -19,7 +19,7 @@ internal static class FamilyModelBuilder
     /// it follows: a guide sketch could place such a plane, so none is read there.</param>
     public static (FamilyModel? Model, RvtFamilyRefusal? Refusal) Build(FamilyRecords records, bool loaded = false)
     {
-        var pruned = FamilyEmptyContent.Prune(records);
+        var pruned = FamilyEmptyContent.Prune(loaded ? records with { IsLoadedFamily = true } : records);
         var read = BuildPruned(pruned, loaded);
         // A loaded family keeps no member the file stores whole: its saved state is not checked against the faces it stores.
         var unread = new RvtFamilyRefusal("unsupported-construct", string.Join(", ", pruned.UnsupportedContent.Distinct()));
@@ -503,7 +503,7 @@ internal static class FamilyModelBuilder
         private readonly List<(int Node, int Arc)> _alignedCentres = [];
         // The ellipses the sketch does not wholly hold: the equations that put their ends on their axes, the nodes of their centres
         // and semi-axes, and of their ends.
-        private readonly List<(List<int> Own, int[] Shape, int[] Ends)> _unheldEllipses = [];
+        private readonly List<(List<int> Own, int[] Shape, int[] Ends, bool Open)> _unheldEllipses = [];
         // The arcs of a revolution held at one end whose other end no angle holds: the equations of that end, and the nodes of the
         // centre and the radius.
         private readonly List<(int[] Own, int[] Shape)> _unheldArcs = [];
@@ -919,7 +919,9 @@ internal static class FamilyModelBuilder
         // A profile is drawn about its path, but nothing here moves a place of it with the path unless a relation does: one that
         // the relations tie only to other places of the profile (the circle its arcs make, say) stands where the file left it while
         // the path goes, a shape Revit was not seen to make. So a type that moves the path across such a place is refused. A place
-        // tied to what lies outside the profile stands where that puts it.
+        // tied to what lies outside the profile stands where that puts it. The one exception Revit was seen to make is a circle
+        // centred on the path of a sweep whose places nothing outside holds: it went with the path across the path's plane. That was
+        // measured of the family that is read, not of one loaded into it.
         private void KeepPathsOnProfiles(IEnumerable<(int Sweep, int Normal, int PathNode, IEnumerable<int[][]> Loops)> profiles)
         {
             var parent = new Dictionary<int, int>();
@@ -954,8 +956,21 @@ internal static class FamilyModelBuilder
                 else if (_rings.TryGetValue(id, out var ring))
                     across.Add((ring.Out, OnRingPlane(ring, ring.Sweep.ProfilePlanes.First(plane => AxisOf(plane.Normal) == ring.Out), ring.Out, id)));
                 foreach (var (axis, path) in across)
-                    if (loops.SelectMany(loop => loop).Select(corner => corner[axis]).Where(node => node >= 0)
-                        .Any(node => !outside.Contains(Find(node))))
+                {
+                    var places = loops.SelectMany(loop => loop).Select(corner => corner[axis]).Where(node => node >= 0).ToList();
+                    var untied = places.Select(Find).Where(group => !outside.Contains(group)).Distinct().ToList();
+                    if (untied.Count == 0) continue;
+                    // Only where the whole profile goes: nothing shows what a part of it does beside a part that something holds.
+                    if (axis == normal && !records.IsLoadedFamily && sweep is { Loaded: null } && places.All(node => !outside.Contains(Find(node)))
+                        && CentresOnPath(untied, path, axis, sweep.ProfileSketchId) is { } centres)
+                    {
+                        _stays.RemoveAll(stay => stay.Nodes.All(node => untied.Contains(Find(node))));
+                        foreach (int node in Enumerable.Range(0, _nodes.Count).Where(node => Root(node) == node && untied.Contains(Find(node))))
+                            _nodes[node].Anchored = false;
+                        foreach (int centre in centres)
+                            _equations.Add(new([(centre, 1), (path, -1)], null, 1, 0, id, false));
+                    }
+                    else
                     {
                         // Only the place of the profile is held: the bends of the path move with their own radii, and a radius
                         // matters here only where it moves that place, which the solver checks.
@@ -963,6 +978,17 @@ internal static class FamilyModelBuilder
                         _stays.Add((station, id, false));
                         _stationStays.Add(station);
                     }
+                }
+            }
+
+            // The centre of a full circle of each group that stands on the path, or null where a group has none: no arc was measured.
+            List<int>? CentresOnPath(List<int> groups, int path, int axis, int sketch)
+            {
+                var centres = _lines.Values.Where(line => line.SketchId == sketch && line.Arc != null && line.CircleId != null && !line.Pinned)
+                    .Select(line => _keys.GetValueOrDefault(("centre", line.CircleId!.Value, axis), -1)).Where(node => node >= 0).Select(Root)
+                    .Where(node => Math.Abs(_nodes[node].Stored - _nodes[Root(path)].Stored) <= Tolerance).ToList();
+                var found = groups.Select(group => centres.FirstOrDefault(node => Find(node) == group, -1)).ToList();
+                return found.Contains(-1) ? null : found;
             }
         }
 
@@ -2321,9 +2347,11 @@ internal static class FamilyModelBuilder
             {
                 string detail = $"formula of the profile of {sweep.Id}" + (loaded.FormulasNotRead is { } why ? $", not read: {why}" : "");
                 _heldPlanes[sweep.Id] = new(sweep.Id, [.. loaded.Parameters.Values.Distinct().Order()], detail);
-                // Where the formulas are read and give nothing the host drives, they are calculated for each type (see
-                // FamilyProfileValues), and each length they give is a parameter of its own that a type is given.
-                if (loaded.Formulas is { } calculated && !loaded.Parameters.Keys.Any(formulas.Contains))
+                // Where the formulas are read, and give nothing the host drives or give a length the host does not, they are
+                // calculated for each type (see FamilyProfileValues, which refuses a type in which a formula and the host give one
+                // parameter two numbers, or anything the two cannot be compared by, a text), and each length they give is a parameter of its own that a type is given.
+                if (loaded.Formulas is { } calculated && (!loaded.Parameters.Keys.Any(formulas.Contains)
+                    || lengths.Any(length => !loaded.Parameters.ContainsKey(length) && formulas.Contains(length))))
                 {
                     var given = new Dictionary<long, long>();
                     foreach (long length in lengths.Where(length => !loaded.Parameters.ContainsKey(length) && formulas.Contains(length)).Distinct().Order())
@@ -2331,7 +2359,7 @@ internal static class FamilyModelBuilder
                         given[length] = FamilyProfileFormulas.FirstSyntheticId + _calculated.Count;
                         _calculated[(sweep.Id, length)] = given[length];
                     }
-                    _profileFormulas.Add(new(sweep.Id, calculated, loaded.Parameters, loaded.Values, given, detail));
+                    _profileFormulas.Add(new(sweep.Id, calculated, loaded.Parameters, loaded.Values, given, detail) { Formulated = formulas });
                 }
                 // The one parameter the host drives has a formula, and the one length the profile is drawn with, which no formula
                 // gives, is what that formula is of: Revit drew the profile at the size the host gives the parameter (every type of
@@ -2596,6 +2624,8 @@ internal static class FamilyModelBuilder
         {
             var arc = _lines[curve.LineId];
             var (starts, stops) = Tangents(arc, curve.Reversed, normal);
+            // Where the sketch stores tangents, they are what holds the ends, and the check of the constraints counts them.
+            bool stored = records.Constraints.Any(c => c.SketchId == sweep.PathSketchId && c.ClassName == TangentJoin);
             if (!(Math.Abs(arc.Arc!.Center[normal] - sweep.PathOrigin[normal]) <= Tolerance)) throw Unsupported($"curve {arc.Id}");
             var held = HeldEnds(arc);
             var quarter = held.All(end => end) ? null : MeasuredQuarter(arc);
@@ -2610,7 +2640,8 @@ internal static class FamilyModelBuilder
                     && (j.LineId == arc.Id && j.End == end && other(j.OtherLineId) || j.OtherLineId == arc.Id && j.OtherEnd == end && other(j.LineId)));
                 if (Meets(Leg))
                 {
-                    if (quarter == null) tangents++;
+                    // A tangent constraint holds the end, unless the sketch has none and leaves the end no other place.
+                    if (quarter == null && (stored || !(held[1 - end] && LockedRoundCorner(sweep, arc)))) tangents++;
                 }
                 // A dimension that keeps the arc a quarter stands for the angle and the tangent at an end: of a leg that meets
                 // the arc there, or of the end of the path, which no curve meets.
@@ -2623,6 +2654,18 @@ internal static class FamilyModelBuilder
             }
             return tangents;
         }
+
+        /// <summary>Whether two locked unlabelled lengths keep an arc of a path a quarter turn of the radius it is drawn with:
+        /// each from an end of the arc to the straight curve of the path joined at its other end, and of that radius. With one end
+        /// held at its angle and both ends on their legs, the sketch then leaves the arc no other turn or radius.</summary>
+        private bool LockedRoundCorner(FamilySweepRecord sweep, FamilySketchLine arc) => Enumerable.Range(0, 2).All(end =>
+            records.Joints.Where(j => j.End is 0 or 1 && j.OtherEnd is 0 or 1)
+                .SelectMany(j => new[] { (j.LineId, j.End, Other: j.OtherLineId), (LineId: j.OtherLineId, End: j.OtherEnd, Other: j.LineId) })
+                .Where(j => j.LineId == arc.Id && j.End == 1 - end && sweep.Path.Any(c => c.LineId == j.Other) && Direction(_lines[j.Other]) != null)
+                .Any(j => records.Dimensions.Any(d => !d.IsAlignment && d.SegmentFlags is [FamilyRules.LockedSegmentFlag]
+                    && d.DrivenSegments.Count == 0 && d.ParameterIds.All(id => id == -1)
+                    && d.SegmentValues is [var length] && Math.Abs(Math.Abs(length) - arc.Arc!.Radius) <= Tolerance
+                    && d.References.Count == 2 && d.References.Contains(new(arc.Id, 0, end)) && d.References.Contains(new(j.Other, 0, -1)))));
 
         /// <summary>The dimension of its own that holds an arc to a quarter: it measures between the two ends and is locked or
         /// labelled, not a report. Revit 2022 kept such an arc of a path as it is drawn, both ends in their directions, in every
@@ -5223,6 +5266,11 @@ internal static class FamilyModelBuilder
                     null, 1, 0, instance.Id, false));
                 return Root(node);
             }
+            if (axis == 2 && !_stands.ContainsKey(instance.Id) && records.OffsetFromLevel(instance, out long offset, out double level))
+            {
+                if (_stood.Add(instance.Id)) _equations.Add(new([(node, 1)], offset, 1, level, instance.Id, false));
+                return Root(node);
+            }
             if (_stands.ContainsKey(instance.Id))
             {
                 // One off the axis stands as far from the sketch plane as the file has it, and the plane goes where it goes.
@@ -5569,13 +5617,16 @@ internal static class FamilyModelBuilder
             if (!HoldsEllipse(line))
                 _unheldEllipses.Add((own,
                     [Centre(line, (axis + 1) % 3), Centre(line, (axis + 2) % 3), SemiAxis(line, (axis + 1) % 3), SemiAxis(line, (axis + 2) % 3)],
-                    [.. new[] { 0, 1 }.SelectMany(end => new[] { Slot(line, end, (axis + 1) % 3), Slot(line, end, (axis + 2) % 3) })]));
+                    [.. new[] { 0, 1 }.SelectMany(end => new[] { Slot(line, end, (axis + 1) % 3), Slot(line, end, (axis + 2) % 3) })],
+                    // Only a quarter was seen to take its semi-axes from labels while its centre stays.
+                    line.CircleId == null && Math.Abs(Math.Abs(line.Ellipse!.EndAngle - line.Ellipse.StartAngle) - Math.PI / 2) <= Tolerance));
         }
 
         // An ellipse the sketch does not wholly hold stays as the file draws it, and a type that would move it is refused, unless
         // the strong relations other than those that put its ends on its axes place its centre, its semi-axes and both its ends: its
-        // solver then has nothing to turn or slide, and the relations of the ends only have to hold. Its semi-axes stay as drawn
-        // whatever; its centre, where those relations place it, goes where they put it (a plane that moves carries the ellipse).
+        // solver then has nothing to turn or slide, and the relations of the ends only have to hold. A semi-axis or a centre that
+        // those relations place goes where they put it: where they give both semi-axes of an ellipse that is not a closed one,
+        // the labels size it, as Revit was seen to do of a quarter; otherwise both stay as drawn.
         private void KeepUnheldEllipses()
         {
             if (_unheldEllipses.Count == 0) return;
@@ -5587,11 +5638,11 @@ internal static class FamilyModelBuilder
                     [.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
                     e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, SlopeFunction: e.SlopeFunction, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))],
                 []);
-            foreach (var (_, shape, tips) in _unheldEllipses)
+            foreach (var (_, shape, tips, open) in _unheldEllipses)
                 if (shape.Concat(tips).Any(node => Undetermined(others, [Root(node)])))
-                    // The size of the ellipse stays as drawn; where those relations place its centre, it moves with them as it is.
                     foreach (var (node, at) in shape.Select((node, at) => (node, at)))
-                        if (at >= 2 || shape.Length < 4 || Undetermined(others, [Root(node)])) _nodes[Root(node)].Anchored = true;
+                        if (at >= 2 && !(open && !Undetermined(others, [Root(shape[2])]) && !Undetermined(others, [Root(shape[3])]))
+                            || shape.Length < 4 || Undetermined(others, [Root(node)])) _nodes[Root(node)].Anchored = true;
         }
 
         // The straight profile of a drawn extrusion that nothing names stays where the file draws it, when a dimension of the
@@ -6021,7 +6072,7 @@ internal static class FamilyModelBuilder
                         }
                         // The radius of a circle that the strong relations place (a label on its radius) goes with them, as the shape of an
                         // ellipse does: only where nothing places it does it stay as drawn (KeepUnheldEllipses).
-                        if (line.CircleId != null) _unheldEllipses.Add(([], [Radius(line)], []));
+                        if (line.CircleId != null) _unheldEllipses.Add(([], [Radius(line)], [], false));
                         _keptArcs.Add(([.. centre.Except(aligned), .. line.CircleId != null ? [] : new[] { Radius(line) }], IsSized(line) || aligned.Length > 0));
                     }
                 }
@@ -7831,7 +7882,8 @@ internal static class FamilyModelBuilder
                 var splitters = plane.SelectMany(mark => mark.Splitters).Distinct().ToList();
                 return new FamilySplitPaint(plane.Key.Axis, [.. splitters.Select(splitter => _paintLines[splitter]).Select(line => new FamilySplitLine(
                         End(line.Start), End(line.End), line.Along, Math.Sign(_nodes[Root(line.End[line.Along])].Stored - _nodes[Root(line.Start[line.Along])].Stored)))],
-                    [.. plane.Select(mark => (mark.Material, (IReadOnlyList<int>)[.. mark.Splitters.Select(splitter => splitters.IndexOf(splitter))]))]);
+                    [.. plane.Select(mark => (mark.Material, (IReadOnlyList<int>)[.. mark.Splitters.Select(splitter => splitters.IndexOf(splitter))]))])
+                    { Tags = [.. plane.Select(mark => mark.Tag)] };
             })];
         }
 

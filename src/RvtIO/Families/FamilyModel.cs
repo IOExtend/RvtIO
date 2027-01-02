@@ -354,11 +354,18 @@ internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Membe
 internal sealed record FamilySplitPaint(int Axis, IReadOnlyList<FamilySplitLine> Lines,
     IReadOnlyList<(int Material, IReadOnlyList<int> Lines)> Marks)
 {
+    /// <summary>The number of the marked piece of each of the <c>Marks</c> (<see cref="FamilySplitMark.Tag"/>); empty when not known.</summary>
+    public IReadOnlyList<int?> Tags { get; init; } = [];
+
     public int Looks { get; init; }
     public int Pieces { get; init; }
     public IReadOnlyList<int> Runs { get; init; } = [];
     public IReadOnlyList<int> Order { get; init; } = [];
     public IReadOnlyList<(int Material, IReadOnlyList<int> Along)> Regions { get; init; } = [];
+
+    /// <summary>What every piece is of and lies along, as a region tells it, where a mark is left out as of a piece the saved state
+    /// does not have: a type has to have the same pieces, or it may have that one. Empty where no mark is left out.</summary>
+    public IReadOnlyList<IReadOnlyList<int>> Whole { get; init; } = [];
 
     /// <summary>The refusal of a type, or a family, whose painted pieces are not known.</summary>
     internal static readonly RvtFamilyRefusal Unknown = new("unsupported-construct", "paint of the faces of a split combination");
@@ -628,19 +635,19 @@ internal sealed record FamilyStandFrame(int OriginAcross, int OriginNormal, int 
 /// <c>CountParameterId</c>, holds, or <c>Stored</c>, the count of the saved type, when it has none. The file stores the members
 /// of that count only. An array that holds its second member places the others at its spacing, so a type of fewer members has
 /// none beyond its count. One that holds its last member (<c>LastHeld</c>) spreads them between the first and the last, which
-/// puts them where the file has them only at the stored count. Any other count is refused, as one below two, which Revit has no
-/// array of.
+/// puts them where the file has them only at the stored count. A type may give an array that holds its second member more members
+/// than the file stores: Revit was measured to add them along the line of the first two, which the file does not say. Any other
+/// count is refused, as one below two, which Revit has no array of.
 /// </summary>
 internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int Index, int Stored, bool LastHeld)
 {
-    /// <summary>The most members a type may give an array of cutters: a count above it is refused before any member is placed. It is
-    /// a bound on the work (each member is one more void to join to the form, and the join grows faster than the count when the voids
-    /// overlap it), not a limit of Revit; the same in the page (<c>MAX_CUTTER_MEMBERS</c>).</summary>
-    internal const int MaxCutterMembers = 100;
+    /// <summary>The most members a type may give an array that goes past its stored ones: a count above it is refused before any
+    /// member is placed. It is a bound on the work (each member of cutters is one more void to join to the form, and the join grows
+    /// faster than the count when the voids overlap it), not a limit of Revit; the same in the page (<c>MAX_ADDED_ARRAY</c>).</summary>
+    internal const int MaxExtendedMembers = 100;
 
-    /// <summary>Whether the member cuts a form out (<see cref="FamilyModel.CutForms"/>). A type may give such an array more members
-    /// than the file stores. Revit's output for this kind of file has the ones beyond the stored members along the line of the first
-    /// two, which the file does not say; they are then computed from the first two (FamilyCutForms).</summary>
+    /// <summary>Whether the member cuts a form out (<see cref="FamilyModel.CutForms"/>): the members beyond the stored ones then cut
+    /// (FamilyCutForms), else they are drawn (ElementMeshes.AddMembers).</summary>
     public bool Cutter { get; init; }
 
     /// <summary>The parameter that gives the radius of a radial array (a member of one holds its last: it keeps the stored count);
@@ -660,13 +667,13 @@ internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int
     /// <summary>Whether the type has this member: its count is more than the index.</summary>
     public bool Shows(IReadOnlyDictionary<long, double> values) => Count(values) is int count && Index < count;
 
-    /// <summary>The refusal of a type whose count the file does not store the members for; null for one it does.</summary>
+    /// <summary>The refusal of a type that gives the array a count whose members are not known; null for one whose are.</summary>
     /// <param name="values">The values of the type.</param>
     /// <param name="unseen">Checks whether the type hides all members of the given array, if its count would otherwise be refused.</param>
     public RvtFamilyRefusal? Refusal(IReadOnlyDictionary<long, double> values, Func<int, bool>? unseen = null) =>
         RadiusParameterId is long radius && !(values.GetValueOrDefault(radius, double.NaN) > 1e-6) ? new("unsupported-construct", $"radius of array {ArrayId}")
         : Count(values) is int count && count >= 2
-            && ((count <= Stored || Cutter && !LastHeld && Stored >= 2 && count <= MaxCutterMembers)
+            && ((count <= Stored || !LastHeld && Stored >= 2 && count <= MaxExtendedMembers)
                 && (!LastHeld || count == Stored) || !BetweenRead && unseen?.Invoke(ArrayId) == true) ? null
         : new("unsupported-construct", $"count of array {ArrayId}");
 }
@@ -728,6 +735,9 @@ internal sealed record FamilyProfileFormulas(int SweepId, FamilyLoadedFormulas F
     public const long FirstSyntheticId = 1L << 40;
 
     public IReadOnlyList<long> Associated { get; init; } = [];
+
+    /// <summary>The parameters of the profile family that a formula gives or its geometry measures.</summary>
+    public IReadOnlySet<long> Formulated { get; init; } = new HashSet<long>();
 
     /// <summary>Whether the one parameter the host drives has a formula, and the one length of the profile is what that formula is
     /// of: the length is then the number that makes the formula give what the host drives.</summary>

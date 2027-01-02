@@ -46,11 +46,16 @@ internal sealed partial class BrowserGRepWire
         Writer.Write(value.MaterialId);
         WriteList(value.Outer, point => { WriteDoubles(point); });
         WriteList(value.Holes, hole => { WriteList(hole, point => { WriteDoubles(point); }); });
+        Writer.Write(value.Tag.HasValue);
+        if (value.Tag is int tag) Writer.Write(tag);
     }
 
     private SurfaceMaterialRegion ReadSurfaceRegion() => new(Reader.ReadInt32(),
         (ReadList(() => ReadDoubles()!) as List<double[]>)!,
-        (ReadList(() => (ReadList(() => ReadDoubles()!) as List<double[]>)!) as List<List<double[]>>)!);
+        (ReadList(() => (ReadList(() => ReadDoubles()!) as List<double[]>)!) as List<List<double[]>>)!)
+    {
+        Tag = Reader.ReadBoolean() ? Reader.ReadInt32() : null,
+    };
 
     private void WriteModelPattern(ModelFacePattern value)
     {

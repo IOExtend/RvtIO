@@ -335,6 +335,61 @@ public class FamilySplitPaintTests
         Assert.Equal(filled, volume, 1e-9);
     }
 
+    // A mark on a number that no face or region of the stored shape has paints nothing; without the numbers, or on a number the
+    // stored shape has without that material, the paint is not told.
+    [Fact]
+    public void AMarkOnAPieceTheStoredShapeDoesNotHaveIsLeftOut()
+    {
+        var model = Frame(false, [(Paint, [0]), (OtherPaint, [0])]);
+        var combination = model.Combinations[0];
+        FamilyModel Marked(params int?[] tags) => model with
+        {
+            Combinations = [combination with { Paint = [combination.Paint[0] with { Tags = tags }] }],
+        };
+        GeoFace Numbered() => new([0, 0, 1], [0, 0, 1])
+        {
+            OuterVertices = Rectangle(0, 0, 4, 2), NestedRenderStyleId = 7, GInfoFlags = 0, GInfoTag = 3,
+            SurfaceRegions =
+            [
+                new SurfaceMaterialRegion(Paint, Rectangle(0, 1, 4, 2), []) { Tag = 40 },
+                new SurfaceMaterialRegion(7, Rectangle(0, 0, 4, 1), []) { Tag = 43 },
+            ],
+        };
+
+        Assert.NotNull(Told(Marked(40, 41), Numbered()));
+        Assert.Null(Told(Marked(40, 43), Numbered()));
+        Assert.Null(Told(Marked(40, null), Numbered()));
+        var unnumbered = Numbered();
+        unnumbered.GInfoFlags = null;
+        Assert.Null(Told(Marked(40, 41), unnumbered));
+    }
+
+    // Where a mark is left out, a type has to have every piece as the saved state has it, also a piece no mark names: otherwise it
+    // may have the piece of that number.
+    [SkippableFact]
+    public void ATypeWithAnotherPieceWhereAMarkIsLeftOutIsRefusedAsInCSharp()
+    {
+        var model = Frame(false, [(Paint, [0]), (OtherPaint, [0])]);
+        var top = Top((Paint, Rectangle(0, 1, 4, 2)), (7, Rectangle(0, 0, 4, 1)));
+        (top.GInfoFlags, top.GInfoTag) = (0, 3);
+        top.SurfaceRegions = [top.SurfaceRegions![0] with { Tag = 40 }, top.SurfaceRegions[1] with { Tag = 43 }];
+        var combination = model.Combinations[0];
+        var prepared = Told(model with { Combinations = [combination with { Paint = [combination.Paint[0] with { Tags = [40, 41] }] }] }, top)!;
+        var paint = Assert.Single(prepared.Model!.Combinations[0].Paint);
+        Assert.Equal(2, paint.Whole.Count);
+        AssertPainted(prepared, Type(width: 6), (Paint, 6));
+        Assert.Equal(["", ""], FamilyTypeProgramTests.AssertSame(prepared, Type(), Type(width: 6)));
+
+        // The pieces as they would be saved had the unpainted one lain under another solid: the count and the painted piece agree.
+        var other = paint with { Whole = [.. paint.Whole.Select(along => paint.Regions[0].Along.SequenceEqual(along) ? along : [.. along.SkipLast(1), 1])] };
+        var changed = prepared with
+        {
+            Model = prepared.Model with { Combinations = [prepared.Model.Combinations[0] with { Paint = [other] }] },
+        };
+        Assert.Equal(FamilySplitPaint.Unknown, Shape(changed, Type()).Refusal);
+        Assert.Equal([Unknown], FamilyTypeProgramTests.AssertSame(changed, Type()));
+    }
+
     // The mark names the same line for both sides: the region the file stores tells which it paints.
     [SkippableTheory]
     [InlineData(true)]

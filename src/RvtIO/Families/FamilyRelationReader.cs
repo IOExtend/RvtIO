@@ -514,7 +514,7 @@ internal static class FamilyRelationReader
                 if (steps > made.Count || !made.TryGetValue(tag, out piece)) return null;
             }
             if (piece.Keys is not [5, _, _] || splitters.Count == 0) return null;
-            marks.Add(new(material, (int)tag, [.. splitters.Distinct()]));
+            marks.Add(new(material, (int)tag, [.. splitters.Distinct()]) { Tag = (int)mark });
         }
         return marks;
     }
@@ -1950,13 +1950,17 @@ internal static class FamilyRelationReader
             static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
             static double[] Cross(double[] a, double[] b) =>
                 [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-            // Both profiles are drawn on one plane, which follows one thing; a flipped plane is not known to turn a blend about. The
+            // Both profiles are drawn on one plane, which follows one thing; on a flipped one the blend runs against its normal. The
             // profiles of a swept blend stand across its path at its two ends, on parallel planes that follow what they stand on.
             if (Enumerable.Range(0, 3).Any(i => Math.Abs(normal[i] - topNormal[i]) > 1e-6)
                 || !swept && (Math.Abs(Dot([.. topOrigin.Select((x, i) => x - origin[i])], normal)) > 1e-6 || Host(sketches[0]) != Host(sketches[1]))
-                || sketches.Any(sketch => PlaneOfSketch(sketch).Integer("SketchPlane.m_flipZ") != 0))
+                || !swept && PlaneOfSketch(sketches[0]).Integer("SketchPlane.m_flipZ") != PlaneOfSketch(sketches[1]).Integer("SketchPlane.m_flipZ")
+                || swept && sketches.Any(sketch => PlaneOfSketch(sketch).Integer("SketchPlane.m_flipZ") != 0))
                 throw new Unread($"sketch planes of blend {key}");
 
+            // The ends of an arc are counted about the normal of the sketch, whichever way the blend runs.
+            var sketchNormal = normal;
+            if (!swept && PlaneOfSketch(sketches[0]).Integer("SketchPlane.m_flipZ") != 0) normal = [.. normal.Select(x => -x)];
             double start = 0, end;
             if (swept) end = Dot([.. topOrigin.Select((x, i) => x - origin[i])], normal);
             else
@@ -2189,7 +2193,7 @@ internal static class FamilyRelationReader
                 [[.. bottom.Select(item => item.Tag)], [.. top.Select(item => ~item.Tag)]], profile, sides, edges,
                 Materials(elements[key]), Facets(elements[key]))
             {
-                PaintedFaces = Paint(record),
+                PaintedFaces = Paint(record), SketchNormal = ReferenceEquals(sketchNormal, normal) ? null : sketchNormal,
                 Blend = new(sketches[1].Key, Inward(1, up), Inward(2, -up), facets) { Steps = steps, Swept = sweptPath?.Path },
             };
         }

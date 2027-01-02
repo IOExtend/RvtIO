@@ -16,7 +16,7 @@
   const FACETS = 18; // the facets the file cuts a turn of a revolution into
   const PROFILE_FACETS = 60; // at most, for a turn of an arc of a profile of a revolution when shown: 6 degrees
   const MESHER_TOLERANCE = -1e-10;
-  const MAX_CUTTER_MEMBERS = 100; // the most members of an array of cutters a type may give (FamilyArrayPlace.MaxCutterMembers)
+  const MAX_ADDED_ARRAY = 100; // the most members of an array that goes past its stored ones (FamilyArrayPlace.MaxExtendedMembers)
   const MAX_VOID_EXTENT = 1e6; // the furthest a corner of a placed void may be from the origin, in feet (FamilyCutForms.MaxVoidExtent)
   const START_CAP = 0;
   const END_CAP = 1;
@@ -3889,6 +3889,9 @@
         .map((end) => positions[end[3 - paint.axis - a.along]] - positions[a.from[3 - paint.axis - a.along]]))
         .map((further) => (further > SAME ? 1 : further < -SAME ? -1 : 0));
       if (!same(order, paint.order)) return null;
+      // A mark left out is of a piece the saved state does not have: every piece has to be as it was there (FamilySplitPaint.Whole).
+      const kinds = (of) => [...of].map((along) => along.join(" ")).sort();
+      if (paint.whole && !same(kinds(pieces.values()), kinds(paint.whole))) return null;
       const rest = paint.regions.length + 1;
       const kind = graph.cycles.map(() => 0);
       for (const [cycle, [face]] of pieces) kind[cycle] = rest + face;
@@ -4428,7 +4431,7 @@
         // Checked before any member is placed: a count is a resource a type gives.
         const count = values.get(array.count);
         if (!Number.isInteger(count) || count < 0 || count > 2147483647 || count <= array.stored) continue;
-        if (array.held || array.stored < 2 || count > MAX_CUTTER_MEMBERS) return no(`count of array ${array.id}`);
+        if (array.held || array.stored < 2 || count > MAX_ADDED_ARRAY) return no(`count of array ${array.id}`);
         const members = cutters.filter((cutter) => cutter.placement.array?.id === array.id)
           .sort((a, b) => a.placement.array.index - b.placement.array.index);
         if (members.length !== array.stored || !members.every((member, at) => member.placement.array.index === at))
@@ -4650,6 +4653,44 @@
       if (solution.refusal) return solution;
       return { shown, positions: solution.positions };
     };
+    // ElementMeshes.AddMembers: the members a type gives an array of drawn instances beyond those the file stores, each the second
+    // one moved on by the step between the first two. The stored members must draw alike, one step apart.
+    const addMembers = (values, elements) => {
+      const arrays = new Map();
+      for (const placement of model.placements) {
+        const array = placement.array;
+        if (array?.id === undefined || array.cutter) continue;
+        if (!arrays.has(array.id)) arrays.set(array.id, []);
+        arrays.get(array.id).push(placement);
+      }
+      for (const [id, placed] of arrays) {
+        const { count: parameter, stored } = placed[0].array;
+        const count = values.get(parameter);
+        if (!(count > stored) || placed.every(({ visibility }) => visibility !== null && values.get(visibility) === 0)) continue;
+        const members = placed.sort((a, b) => a.array.index - b.array.index)
+          .map((placement) => elements.find((element) => element.id === placement.id));
+        if (members.length !== stored || members.includes(undefined)) return refusal('unsupported-construct', `members of array ${id}`);
+        const [first, second] = members.map((element) => element.meshes);
+        const differ = () => refusal('unsupported-construct', `members of array ${id} differ`);
+        if (first.length === 0 || second.length === 0) return differ();
+        const step = [0, 1, 2].map((axis) => second[0].positions[axis] - first[0].positions[axis]);
+        const alike = members.every(({ meshes }, index) => meshes.length === first.length && meshes.every((mesh, at) => {
+          const one = first[at];
+          return mesh.material === one.material && mesh.indices.length === one.indices.length
+            && mesh.indices.every((value, i) => value === one.indices[i]) && mesh.positions.length === one.positions.length
+            && mesh.positions.every((value, i) => Math.abs(one.positions[i] + index * step[i % 3] - value) <= TOLERANCE * scale);
+        }));
+        if (!alike) return differ();
+        const own = [...second];
+        for (let index = stored; index < count; index++) {
+          for (const mesh of own) {
+            members[1].meshes = [...members[1].meshes,
+              { ...mesh, positions: Float64Array.from(mesh.positions, (value, i) => value + step[i % 3] * (index - 1)) }];
+          }
+        }
+      }
+      return null;
+    };
     let measurementBaseline;
     const compute = (index) => {
       const type = data.types[index];
@@ -4841,7 +4882,7 @@
         if (meshes === null) return refusal('degenerate-geometry', id);
         elements.push({ id, meshes });
       }
-      return { elements };
+      return addMembers(values, elements) ?? { elements };
     };
 
     return { count: data.types.length, compute };

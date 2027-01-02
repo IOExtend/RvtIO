@@ -83,7 +83,7 @@ public partial class FamilyTypeProgramTests
     [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisAlong AxisPosition ElementId EndAngle EndAngleParameterId Gaps IsWholeTurn Lean Loops MaterialParameterId Materials Normal PlanePosition Sense StartAngle StartAngleParameterId VisibilityParameterId")]
     [InlineData(typeof(FamilyCombination), "ElementId Members Paint Spared Voids")]
     // What the marks of a combination say (Marks) is matched to the pieces of the saved state in C#, which writes the pieces.
-    [InlineData(typeof(FamilySplitPaint), "Axis Lines Looks Marks Order Pieces Regions Runs Used")]
+    [InlineData(typeof(FamilySplitPaint), "Axis Lines Looks Marks Order Pieces Regions Runs Tags Used Whole")]
     [InlineData(typeof(FamilySplitLine), "Along End Start Way")]
     [InlineData(typeof(FamilyStoredPlaces), "MaterialParameterId Parameters Variables VisibilityParameterId Why")]
     // The symbols and the resolved selection are read in C#. The page gets the result for each type.
@@ -2988,9 +2988,11 @@ public partial class FamilyTypeProgramTests
     // count, one of more, or of fewer than two, is refused. An array that holds its last member spreads the others between the
     // first and that one: only the stored count keeps them where the file has them.
     [SkippableTheory]
-    [InlineData(false, new[] { "", "", "unsupported-construct", "unsupported-construct" })]
-    [InlineData(true, new[] { "", "unsupported-construct", "unsupported-construct", "unsupported-construct" })]
-    public void TheMembersOfAnArrayAreThoseOfItsCountAsInCSharp(bool lastHeld, string[] expected)
+    [InlineData(false, 0.5, new[] { "", "", "", "unsupported-construct" })]
+    // Members that do not draw alike give nothing to add one of.
+    [InlineData(false, 0.75, new[] { "", "", "unsupported-construct", "unsupported-construct" })]
+    [InlineData(true, 0.5, new[] { "", "unsupported-construct", "unsupported-construct", "unsupported-construct" })]
+    public void TheMembersOfAnArrayAreThoseOfItsCountAsInCSharp(bool lastHeld, double lastWidth, string[] expected)
     {
         const long count = 300;
         var model = new FamilyModel([new(0, true), new(1, true), new(2, false)], [new([new(0, -1), new(1, 2), new(2, -1)], null, 1, 0, 95)], [])
@@ -2998,9 +3000,10 @@ public partial class FamilyTypeProgramTests
             Placements = [.. Enumerable.Range(0, 3).Select(index => new FamilyPlacement(80 + index, 61, 61, [index, 0, 0],
                 [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null) { Array = new(90, count, index, 3, lastHeld) })],
         };
+        double Width(int at) => at == 2 ? lastWidth : 0.5;
         GeoFace Held(int at) => new([at, 0, 1], [0, 0, 1])
         {
-            OuterVertices = [[at, 0, 1], [at + 0.5, 0, 1], [at + 0.5, 0.5, 1], [at, 0.5, 1]], RenderStyleId = 7,
+            OuterVertices = [[at, 0, 1], [at + Width(at), 0, 1], [at + Width(at), 0.5, 1], [at, 0.5, 1]], RenderStyleId = 7,
         };
         var why = new RvtFamilyRefusal("unsupported-construct", "nested family 5: forms that a parameter hides");
         var prepared = new FamilyPreparation(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [80, 81, 82], null)
@@ -3014,6 +3017,14 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(expected, codes);
         var two = ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double> { [count] = 2 }, MaterialOf, 0);
         if (!lastHeld) Assert.Equal([1, 1, 0], two.Elements!.Select(element => element.Meshes.Count));
+        // The fourth member is the second moved on by two steps.
+        if (!lastHeld && lastWidth == 0.5)
+        {
+            var four = ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double> { [count] = 4 }, MaterialOf, 0);
+            var second = four.Elements![1].Meshes;
+            Assert.Equal([1, 2, 1], four.Elements.Select(element => element.Meshes.Count));
+            Assert.Equal(second[0].Positions.Select((value, at) => at % 3 == 0 ? value + 2 : value), second[1].Positions);
+        }
     }
 
     // The types of a document of a family with a cut form, in the script and in C#: the refusals, the elements and the triangles.
@@ -3066,7 +3077,7 @@ public partial class FamilyTypeProgramTests
     [SkippableFact]
     public void ACutByAnArrayOfInstancesIsComputedAsInCSharp()
     {
-        var types = new[] { 3, 2, 4, 5, 22, FamilyArrayPlace.MaxCutterMembers + 1, 1001, int.MaxValue, 0, 1, 2.5, -1 }.Select(count => CutterWorld.Type(0.4, count)).ToArray();
+        var types = new[] { 3, 2, 4, 5, 22, FamilyArrayPlace.MaxExtendedMembers + 1, 1001, int.MaxValue, 0, 1, 2.5, -1 }.Select(count => CutterWorld.Type(0.4, count)).ToArray();
 
         var codes = AssertSameCut(CutterWorld.Document(new CutterOptions { Xs = [-1.2, -0.7, -0.2], Size = 0.4 }, types));
 

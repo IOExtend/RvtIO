@@ -67,6 +67,14 @@ internal sealed record FamilyProfileValues(IReadOnlyList<IReadOnlyDictionary<lon
         string? Given(long own) => formula.Parameters.TryGetValue(own, out long host) && Text(host) is { } text ? text.Value as string ?? "" : null;
         if (formula.Inverse) return Follow(formula, numbers, Number, Given);
         var (values, refusal) = formula.Formulas.Evaluate(Number, Given);
+        // A formula of a parameter the host drives has to give what the host does: which of the two Revit drew where they differ
+        // was never compared. Only numbers are compared, so a text with a formula is refused, as the formulas take what the formula
+        // gives it and not the text of the host.
+        if (values != null)
+            foreach (var (own, host) in formula.Parameters)
+                if (formula.Formulated.Contains(own) && !(values.TryGetValue(own, out double given)
+                        && numbers.TryGetValue(host, out double driven) && Close(given, driven)))
+                    return (null, new("unsupported-construct", "formula of the profile does not give what the host drives " + own.ToString(CultureInfo.InvariantCulture)));
         // A length that the formulas do not give is no length of this type.
         return values != null && formula.Synthetic.Keys.Any(own => !values.ContainsKey(own))
             ? (null, new("underdetermined", string.Join(", ", formula.Synthetic.Keys.Where(own => !values.ContainsKey(own)))))

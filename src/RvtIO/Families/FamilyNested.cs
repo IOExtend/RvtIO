@@ -783,6 +783,11 @@ internal static class FamilyNested
         foreach (var association in AssociationsOf(placement, host))
         {
             if (placement.SelectionResolved && association.ElementPropertyId == -1) continue;
+            // How high the instance stands is a relation of the host's model, not a number of the loaded family.
+            if (association.ElementPropertyId == (long)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM
+                && host.Instances?.FirstOrDefault(item => item.Id == placement.ElementId) is { } raised
+                && host.OffsetFromLevel(raised, out _, out _))
+                continue;
             string parameter = association.FamilyParameterId.ToString(CultureInfo.InvariantCulture);
             if (!hostValues.TryGetValue(association.FamilyParameterId, out double value)) return No("underdetermined", parameter);
             // A text of the host is the place of that text among those of the types (see FamilyRecords.HostTexts).
@@ -874,6 +879,17 @@ internal static class FamilyNested
         }
         var (values, refusal) = shape.Formulas.Evaluate(Given, text: id => texts.GetValueOrDefault(id), skipMeasured: true);
         if (values == null) return (null, refusal);
+        if (chosen == placement.SymbolId)
+        {
+            var (keeping, stale) = Stale(shape, typed, untyped, input, values, texts, fromSymbol);
+            if (stale != null) return (null, stale);
+            if (keeping.Count > 0)
+            {
+                (values, refusal) = shape.Formulas.Evaluate(Given, text: id => texts.GetValueOrDefault(id), skipMeasured: true,
+                    kept: id => keeping.TryGetValue(id, out double number) ? number : null);
+                if (values == null) return (null, refusal);
+            }
+        }
         // Where the loaded family places what its instances hold is calculated for these numbers, as a family document does.
         if (shape.Inner is { } inside && inside.Prepared.HeldCalcs.Count > 0)
         {
@@ -913,6 +929,42 @@ internal static class FamilyNested
                 return No("unsupported-construct", $"instance {instance} turns its profile about a path beside its origin");
         }
         return (values, null);
+    }
+
+    /// <summary>The numbers a symbol holds for parameters that have a formula and that the host gives too, where the formula no
+    /// longer gives that number for the numbers of the symbol, while nothing the formula reads differs from them: Revit was seen to
+    /// keep such a number and to calculate the formula again once something it reads changes. What the host gives such a parameter
+    /// never was seen to count; where it is another number than the one kept, which of the two holds is not known.</summary>
+    private static (Dictionary<long, double> Kept, RvtFamilyRefusal? Refusal) Stale(NestedShape shape,
+        IReadOnlyDictionary<long, double> typed, IReadOnlyDictionary<long, double> untyped, IReadOnlyDictionary<long, double> given,
+        IReadOnlyDictionary<long, double> values, IReadOnlyDictionary<long, string> texts, IReadOnlyDictionary<long, string> held)
+    {
+        var kept = new Dictionary<long, double>();
+        var driven = shape.Formulas.Driven;
+        var candidates = given.Keys.Where(id => driven.Contains(id) && typed.ContainsKey(id)).ToList();
+        if (candidates.Count == 0) return (kept, null);
+        var (saved, _) = shape.Formulas.Evaluate(
+            id => typed.TryGetValue(id, out double number) || untyped.TryGetValue(id, out number) ? number : null,
+            text: id => held.GetValueOrDefault(id), skipMeasured: true);
+        if (saved == null) return (kept, null);
+        foreach (long id in candidates)
+        {
+            if (!saved.TryGetValue(id, out double calculated) || Math.Abs(calculated - typed[id]) <= Tolerance) continue;
+            if (shape.Formulas.ReadsOf(id).Any(read => shape.Formulas.IsText(read)
+                    ? texts.GetValueOrDefault(read) != held.GetValueOrDefault(read)
+                    : values.TryGetValue(read, out double now) != saved.TryGetValue(read, out double before)
+                        || Math.Abs(now - before) > Tolerance)) continue;
+            if (Math.Abs(given[id] - typed[id]) > Tolerance)
+                return (kept, new("unsupported-construct", $"parameter {id} differs from its formula in the type of an instance"));
+            kept[id] = typed[id];
+        }
+        // A formula read on the way that the symbol itself departs from, and that is not kept, leaves unknown what was read.
+        bool Departs(long read) => driven.Contains(read) && !kept.ContainsKey(read) && typed.TryGetValue(read, out double own)
+            && saved.TryGetValue(read, out double calculated) && Math.Abs(calculated - own) > Tolerance;
+        foreach (long id in kept.Keys)
+            if (shape.Formulas.ReadsOf(id).Any(Departs))
+                return (kept, new("unsupported-construct", $"parameter {id} reads a formula that differs in the type of an instance"));
+        return (kept, null);
     }
 
     /// <summary>The instance <paramref name="placement"/> stood as its symbol has the profile. A loaded family that is one

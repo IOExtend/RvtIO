@@ -1,3 +1,4 @@
+using RvtIO.BuiltIns;
 using RvtIO.Families;
 using RvtIO.Meshes;
 using RvtIO.Model;
@@ -2370,6 +2371,27 @@ public class FamilyModelBuilderTests
         Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
         Assert.Equal(0, start, 1e-12);
         Assert.Equal(3, end, 1e-12);
+    }
+
+    // Where one level stands at a height, a parameter gives the height of an instance above it; no level is known of two.
+    [Fact]
+    public void TheHeightOfAnInstanceAboveItsLevelIsReadOnlyWhereTheLevelIsKnown()
+    {
+        const long offset = (long)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM;
+        var instance = Instance();
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Planes = [.. leaf.Planes.Where(plane => plane.ClassName != "Level"), new(90, "Level", 0, [0, 0, 2], [0, 0, 1])],
+            Associations = [new(Free, offset, Width)],
+        };
+
+        Assert.True(records.OffsetFromLevel(instance, out long parameter, out double level));
+        Assert.Equal((Width, 2.0), (parameter, level));
+        Assert.False(records.OffsetFromLevel(Instance(host: 8), out _, out _));
+        Assert.False(records.OffsetFromLevel(instance with { Pinned = true }, out _, out _));
+        Assert.False((records with { Planes = [.. records.Planes, new(91, "Level", 0, [0, 0, 5], [0, 0, 1])] })
+            .OffsetFromLevel(instance, out _, out _));
     }
 
     // What stands on a plane of the instance goes with it: the dimension that places the instance places that too.

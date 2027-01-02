@@ -404,11 +404,10 @@ public class FamilySweepTests
         Assert.Equal("unverified-anchor", Compute(records, (Width, 3), (Height, 4), (Depth, 0.2), (Offset, 2)).Refusal?.Code);
     }
 
-    // The centre of the circle is tied across the path to nothing: nothing shows that it goes with the path, so a type that moves
-    // the plane of the path, or the segment the circle stands on, away from it is refused. An alignment to the plane the profile
-    // is drawn from, which goes with the path, ties it.
+    // The centre of the circle is tied across the segment it stands on to nothing: nothing shows that it goes with that segment,
+    // so a type that moves the segment away from it is refused. An alignment to the plane the profile is drawn from, which goes
+    // with the path, ties it. Across the plane of the path Revit was seen to carry such a circle (see below).
     [Theory]
-    [InlineData(84, 3, 2)]
     [InlineData(86, 4, 1)]
     public void ATypeThatMovesThePathAwayFromACircleNothingTiesToItIsRefused(int alignment, double width, double offset)
     {
@@ -424,6 +423,30 @@ public class FamilySweepTests
         Assert.Null(Compute(tied, (Width, 3), (Height, 2), (Depth, 0.2), (Offset, 2)).Refusal);
         Assert.Null(Compute(loose, (Width, 2), (Height, 2), (Depth, 0.3), (Offset, 1)).Refusal);
         Assert.Equal("unverified-anchor", Compute(loose, (Width, width), (Height, 2), (Depth, 0.2), (Offset, offset)).Refusal?.Code);
+    }
+
+    // A circle on its path that nothing ties across the plane of the path goes with that plane, as Revit was seen to draw it:
+    // the shape is the one the alignment to the plane the profile is drawn from gives.
+    [Fact]
+    public void ACircleOnThePathThatNothingTiesGoesWithThePlaneOfThePath()
+    {
+        var tied = Round();
+        tied = (tied with
+        {
+            Planes = [.. tied.Planes.Select(plane => plane.ElementId == 4 ? plane with { Origin = [0, -1, 0] } : plane),
+                new(9, "RefPlane", 12, [0, 0, 0], [0, 1, 0])],
+            Sweeps = [tied.Sweeps![0] with { PathHost = new(9, -1, -1) }],
+        }).Add(SyntheticFamily.Linear(40, 1, 8, [(4, 0, -1), (9, 0, -1)], [0], [Offset], [1]));
+        IEnumerable<double> Corners(FamilyRecords records) => Faces(records, (Width, 3), (Height, 2), (Depth, 0.2), (Offset, 2))
+            .SelectMany(face => face.OuterVertices!).SelectMany(corner => corner).Select(x => Math.Round(x, 9));
+
+        Assert.Equal(Corners(tied), Corners(tied.Without(84)));
+        // Not measured: a pinned circle, and a family loaded into the one that is read.
+        var untied = tied.Without(84);
+        Assert.Equal("unverified-anchor", Compute(untied with { Lines = [.. untied.Lines.Select(line => line with { Pinned = line.CircleId != null })] },
+            (Width, 3), (Height, 2), (Depth, 0.2), (Offset, 2)).Refusal?.Code);
+        Assert.Equal("unverified-anchor", Compute(tied.Without(84) with { IsLoadedFamily = true },
+            (Width, 3), (Height, 2), (Depth, 0.2), (Offset, 2)).Refusal?.Code);
     }
 
     // A circle tied to the centre plane of the family stands where that puts it, wherever the plane of the path goes.
@@ -814,6 +837,46 @@ public class FamilySweepTests
 
     // The ends of an arc of a path are held by the angle the sketch holds them at, or by the line each is tangent to; one that is
     // neither may be turned by the solver of the sketch, which the model does not follow.
+    [Fact]
+    public void AnArcHeldAtOneEndAndKeptARoundCornerByTwoLockedLengthsNeedsNoTangent()
+    {
+        var model = Built(RoundCorner(0.5, 0.5));
+
+        Assert.Single(model.Sweeps);
+    }
+
+    // One length, or a length that is not the radius, leaves the arc another turn.
+    [Theory]
+    [InlineData(0.5, null)]
+    [InlineData(0.5, 0.4)]
+    public void AnArcHeldAtOneEndWhoseLockedLengthsDoNotFixItIsRefused(double first, double? second) =>
+        AssertRefused(RoundCorner(first, second), "unsupported-construct", "curve 65");
+
+    // A stored tangent holds the other end as it always did, whatever the lengths say.
+    [Fact]
+    public void AnArcWithAStoredTangentAndTwoLockedLengthsIsStillBuilt()
+    {
+        var corner = RoundCorner(0.5, 0.5);
+
+        var model = Built(corner with { Constraints = [.. corner.Constraints, new(60, "VarSketchTangentJoinConstrObj")] });
+
+        Assert.Single(model.Sweeps);
+    }
+
+    // The arc of Bent held at its start only: each length runs from an end of it to the leg at the other end.
+    private static FamilyRecords RoundCorner(double first, double? second)
+    {
+        var bent = Bent();
+        FamilyDimensionRecord Locked(int id, int axis, int end, int leg, double length) =>
+            SyntheticFamily.Linear(id, axis, 12, [(65, 0, end), (leg, 0, -1)], [FamilyRules.LockedSegmentFlag], [-1], [length]);
+        return bent with
+        {
+            ArcEndAngles = [new(60, 65, 0)],
+            Dimensions = [.. bent.Dimensions, Locked(95, 2, 0, 62, first),
+                .. second is double other ? [Locked(96, 0, 1, 61, other)] : Array.Empty<FamilyDimensionRecord>()],
+        };
+    }
+
     [Fact]
     public void AnArcOfThePathHeldByNeitherAnAngleNorATangentIsRefused()
     {

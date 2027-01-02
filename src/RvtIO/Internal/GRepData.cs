@@ -289,7 +289,12 @@ internal sealed record ModelFacePattern(int PatternId, double[] Origin, double[]
 internal sealed record ViewFacingLine(double[] Start, double[] End, double[] Axis, int StyleId,
     (int Comparison, int Level)? DetailCondition = null, double[][]? HiddenAlong = null);
 
-internal sealed record SurfaceMaterialRegion(int MaterialId, List<double[]> Outer, List<List<double[]>> Holes);
+internal sealed record SurfaceMaterialRegion(int MaterialId, List<double[]> Outer, List<List<double[]>> Holes)
+{
+    /// <summary>GInfo tag of the serialized Face of the region, the number the geometry history of its element gives it; null when
+    /// not read.</summary>
+    public int? Tag { get; init; }
+}
 
 internal record GRepFace
 {

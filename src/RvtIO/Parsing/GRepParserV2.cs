@@ -4875,7 +4875,10 @@ internal static partial class GRepParserV2
                         ToPlane(surface), [], []) is not { } rings) continue;
 
                 var regions = ClassifyCoplanarRings(rings)
-                    .Select(region => new SurfaceMaterialRegion(material, region.Outer, region.Holes)).ToList();
+                    .Select(region => new SurfaceMaterialRegion(material, region.Outer, region.Holes)
+                    {
+                        Tag = c.ObjectGInfo.TryGetValue((int)handle, out var info) ? info.Tag : null,
+                    }).ToList();
                 foreach (int faceIndex in indices)
                 {
                     var face = gd.Faces[faceIndex];

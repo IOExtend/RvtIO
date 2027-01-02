@@ -801,6 +801,17 @@ internal static class FamilyTypeProgram
                             json.WriteNumber("pieces", paint.Pieces);
                             Integers("runs", paint.Runs.Select(run => (long)run));
                             Integers("order", paint.Order.Select(way => (long)way));
+                            if (paint.Whole.Count > 0)
+                            {
+                                json.WriteStartArray("whole");
+                                foreach (var along in paint.Whole)
+                                {
+                                    json.WriteStartArray();
+                                    foreach (int number in along) json.WriteNumberValue(number);
+                                    json.WriteEndArray();
+                                }
+                                json.WriteEndArray();
+                            }
                             json.WriteStartArray("lines");
                             foreach (var line in paint.Lines)
                             {
@@ -940,13 +951,11 @@ internal static class FamilyTypeProgram
                         json.WriteStartObject("array");
                         json.WriteNumber("count", count);
                         json.WriteNumber("index", member.Index);
-                        // An array of cutters goes on past the members the file stores (FamilyCutForms.VoidsOf).
-                        if (member.Cutter)
-                        {
-                            json.WriteNumber("id", member.ArrayId);
-                            json.WriteNumber("stored", member.Stored);
-                            json.WriteBoolean("held", member.LastHeld);
-                        }
+                        // An array goes on past the members the file stores (FamilyCutForms.VoidsOf, ElementMeshes.AddMembers).
+                        json.WriteNumber("id", member.ArrayId);
+                        json.WriteNumber("stored", member.Stored);
+                        json.WriteBoolean("held", member.LastHeld);
+                        json.WriteBoolean("cutter", member.Cutter);
                         json.WriteEndObject();
                     }
                     // An instance on a cap of a revolution whose angle a parameter gives turns with that angle (FamilyStandTurn).
