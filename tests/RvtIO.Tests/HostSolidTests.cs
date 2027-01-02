@@ -318,6 +318,29 @@ public class HostSolidTests
     }
 
     [Theory]
+    // a V notch is a step of one side, and the other side is complete
+    [InlineData(0, 80d)]
+    // a V notch and a rectangular recess on the same side
+    [InlineData(1, 80d)]
+    // a V notch opposite a recess: neither side is complete
+    [InlineData(2, null)]
+    // a taper that starts 200 ft along, opposite a recess: neither extreme side is complete
+    [InlineData(3, null)]
+    public void ObliqueStepsAreStepsOfTheirSide(int shape, double? expected)
+    {
+        (double X, double Y)[] outline = shape switch
+        {
+            0 => [(0, 0), (10, 0), (10, 1), (6, 1), (5, 0.5), (4, 1), (0, 1)],
+            1 => [(0, 0), (10, 0), (10, 1), (8, 1), (8, 0.75), (6, 0.75), (6, 1), (4, 1), (3, 0.5), (2, 1), (0, 1)],
+            2 => [(0, 0), (5, 0), (5, 0.25), (10, 0.25), (10, 1), (6, 1), (5, 0.5), (4, 1), (0, 1)],
+            _ => [(0, 0.25), (200, 0), (500, 0), (500, 1), (455, 1), (455, 0.75), (205, 0.75), (205, 1), (0, 1)],
+        };
+        var geometry = SteppedWall(bothSides: false, outline: outline);
+        double? area = Measure("SWall", geometry, width: 1, hasDriveLine: true, cutout: true).SolidSizes!.Area;
+        Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
+    }
+
+    [Theory]
     [InlineData(true, 80d)]
     // without the holes in the top and bottom the same faces are steps that look both ways
     [InlineData(false, null)]

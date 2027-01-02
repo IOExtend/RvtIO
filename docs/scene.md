@@ -275,7 +275,7 @@ Revit 2022 and none in the rest.
 `Area` needs flat faces, and a wall the thickness of its type between two sides: it is the larger side. Taking the larger side
 around a cut requires a decoded drive direction and cut history, and no hole in the sides. A wall with intermediate side planes
 also needs untilted faces and an extreme plane that is the larger one and that every intermediate face looks away from (the walls of a
-shaft inside the thickness do not count); without a drive direction it also has to run farther than it is thick. `Perimeter` needs a
+shaft inside the thickness do not count; an oblique face that is neither an end nor a shaft counts as an intermediate face); without a drive direction it also has to run farther than it is thick. `Perimeter` needs a
 slab without holes that nothing cuts: one whose cut history was not decoded, or holds a cut-out step other than a cleanup join, has
 none. The `Thickness` of a roof is the one of the layers of its type, where they are read. A floor that is one tilted plate of the
 width of its type, without openings or cuts, has its `Volume`, `Area` and the `Perimeter` measured in plan. These floors, and walls with

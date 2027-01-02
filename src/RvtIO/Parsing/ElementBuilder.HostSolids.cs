@@ -472,7 +472,8 @@ internal static partial class ElementBuilder
             if ((own.Count - passed) % 2 == 1) (x, stretch) = (mid, gap);
         }
         if (stretch == 0) return null;
-        double height = face.OuterVertices![0][2] + 1e-6;
+        // An oblique face is not level, so its height is taken where the ray starts.
+        double height = (heightAt?.Invoke(face, x) ?? face.OuterVertices![0][2]) + 1e-6;
         return caps.Count(other => (heightAt?.Invoke(other, x) ?? other.OuterVertices![0][2]) > height
             && Covers(Crossings(other, y), x)) % 2 == 0;
 
@@ -588,15 +589,17 @@ internal static partial class ElementBuilder
             foreach (var point in face.OuterVertices!) (runLow, runHigh) = (Math.Min(runLow, Run(point)), Math.Max(runHigh, Run(point)));
         }
         long remainingEndWork = 1_000_000;
+        // Oblique faces that are neither an end nor a shaft: steps of a stepped wall, like those along it.
+        var oblique = new List<GeoFace>();
         foreach (var face in drawn)
         {
+            if (wall.Planes == 2) break;
             if (BrepMeasures.FaceUnitNormal(face) is not { } normal) return null;
             if (Math.Abs(normal[2]) > 1e-6 || IsParallel(normal, wall.Direction) || IsParallel(normal, alongEnd)) continue;
             if (OfShaft(face)) continue;
             if (endWork > remainingEndWork) return null;
             remainingEndWork -= endWork;
-            if (ClosesEnd(face, normal)) continue;
-            return null;
+            if (!ClosesEnd(face, normal)) oblique.Add(face);
         }
 
         bool ClosesEnd(GeoFace face, double[] normal)
@@ -684,7 +687,8 @@ internal static partial class ElementBuilder
                     };
                     crossed.Add(seen);
                     vertices += seen.OuterVertices.Count + (seen.InnerVertices?.Sum(loop => loop.Count) ?? 0);
-                    if (IsParallel(normal, wall.Direction))
+                    if (oblique.Exists(other => ReferenceEquals(other, face))) steps.Add(seen);
+                    else if (IsParallel(normal, wall.Direction))
                     {
                         double offset = Across(face.OuterVertices![0]);
                         if (offset > bottom + 1e-6 && offset < top - 1e-6 && !OfShaft(face)) steps.Add(seen);
