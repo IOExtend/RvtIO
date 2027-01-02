@@ -879,11 +879,12 @@ public class FamilyNestedFormTests
     // of that ellipse cut into pieces, with no exact surface; a face between the same two rims that is straight is a cone.
     // The file says of its patches that they are curved.
     private static RvtDocument ResizedEllipse(int pieces, bool curved = true, bool atSavedRadius = false,
-        bool tallProfile = false, bool splitGenerators = false)
+        bool tallProfile = false, bool splitGenerators = false, bool narrowProfile = false, bool splitFacet = false)
     {
         double radius = atSavedRadius ? 2 : 3;
-        double topRadius = tallProfile ? 0.3 : 0.5, topHeight = tallProfile ? 0.5 : 0.3;
-        var loaded = SyntheticRevolution.Ellipsed(across: topRadius, along: topHeight);
+        double topRadius = narrowProfile ? 0.05 : tallProfile ? 0.3 : 0.5;
+        double topHeight = tallProfile || narrowProfile ? 0.5 : 0.3;
+        var loaded = SyntheticRevolution.Ellipsed(across: topRadius, along: topHeight, inward: narrowProfile);
         loaded = loaded with { Revolutions = [loaded.Revolutions![0] with { Id = Form }] };
         var document = Host(loaded, null, 2, [Number(102, topRadius), Number(103, topHeight)], [Type(radius), Type(radius: 2.5)]);
         var (model, _) = FamilyModelBuilder.Build(loaded);
@@ -905,7 +906,7 @@ public class FamilyNestedFormTests
         double[] Along(int i) => [.. Enumerable.Range(0, 3).Select(c => c == i ? 1.0 : 0)];
         var round = ExactSurface.Cylinder([.. centre.Select((c, i) => c + Origin[i])], Along(across), Along(normal), Along(axis), radius);
         // Side 1 of the profile is the straight side, a cylinder the file stores with its surface; side 2 is the ellipse.
-        geometry.Faces.AddRange(faces.Zip(keys, (face, key) =>
+        foreach (var (face, key) in faces.Zip(keys))
         {
             var placed = Placed(face);
             if (key is { Kind: FamilyFaceKind.Side, Segment: 1 }) placed.Surface = round;
@@ -921,8 +922,31 @@ public class FamilyNestedFormTests
                     ring.Insert(i + 1, [.. low.Zip(high, (p, q) => p + (q - p) * (1.25e-6 / topHeight))]);
                 }
             }
-            return placed;
-        }));
+            if (splitFacet && key is { Kind: FamilyFaceKind.Side, Segment: 2 })
+            {
+                var ring = placed.OuterVertices!;
+                var low = ring.Where(p => p[axis] < Origin[axis] + 2).ToArray();
+                var high = ring.Where(p => p[axis] >= Origin[axis] + 2).ToArray();
+                Assert.Equal(2, low.Length);
+                Assert.Equal(2, high.Length);
+                // At mid-height the trapezoid cuts a chord. Pick the point on it at the ellipse radius.
+                double[] Midpoint(double[] a, double[] b) => [.. a.Zip(b, (p, q) => (p + q) / 2)];
+                var mid = Midpoint(Midpoint(low[0], low[1]), Midpoint(high[0], high[1]));
+                double midRadius = double.Hypot(mid[across] - Origin[across], mid[normal] - Origin[normal]);
+                double ellipseRadius = radius - topRadius * Math.Cos(Math.PI / 6);
+                double step = Math.Sqrt(ellipseRadius * ellipseRadius - midRadius * midRadius);
+                double chord = double.Hypot(low[1][across] - low[0][across], low[1][normal] - low[0][normal]);
+                Assert.InRange(step, 0, (radius - topRadius / 2) * Math.Sin(Math.PI / FamilyRevolutionBuilder.Facets));
+                double[] point = [.. mid.Select((p, i) => p + step / chord * (low[1][i] - low[0][i]))];
+                for (int i = 0; i < ring.Count; i++)
+                {
+                    var triangle = placed.Copy();
+                    triangle.OuterVertices = [ring[i], ring[(i + 1) % ring.Count], point];
+                    geometry.Faces.Add(triangle);
+                }
+            }
+            else geometry.Faces.Add(placed);
+        }
         if (atSavedRadius)
         {
             // The same loops in the loaded document and the host can match without a surface comparison.
@@ -966,6 +990,22 @@ public class FamilyNestedFormTests
         var computed = ElementMeshes.ComputeFamilyType(ResizedEllipse(1, curved, tallProfile: true, splitGenerators: true), 1);
 
         Assert.Equal("saved-state-mismatch", computed.Refusal?.Code);
+    }
+
+    [Theory]
+    [InlineData(1, false, "saved-state-mismatch")]
+    [InlineData(1, true, "saved-state-mismatch")]
+    [InlineData(2, false, null)]
+    public void ACornerInsideAPlanarConeFacetDoesNotProveAnEllipse(int pieces, bool splitFacet, string? refusal)
+    {
+        var document = ResizedEllipse(pieces, narrowProfile: true, splitFacet: splitFacet);
+        var computed = ElementMeshes.ComputeFamilyType(document, 1, smooth: true);
+
+        Assert.Equal(refusal, computed.Refusal?.Code);
+        if (refusal != null) return;
+        double x = Origin[0] + 2.5 - 0.05 * Math.Cos(Math.PI / 6);
+        Assert.Contains(Meshes(computed).SelectMany(mesh => mesh.Positions.Chunk(3)), point =>
+            Math.Abs(point[0] - x) < 1e-6 && Math.Abs(point[1] - Origin[1]) < 1e-6 && Math.Abs(point[2] - Origin[2] - 1.75) < 1e-6);
     }
 
     [Theory]

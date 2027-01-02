@@ -1656,11 +1656,13 @@ internal static class SyntheticRevolution
     /// <paramref name="across"/> along X (tags 6 and 5) is labelled with the top radius, and its semi-axis
     /// <paramref name="along"/> along Z (tags 7 and 4) with parameter 103. The sketch holds the ellipse parameters in
     /// <paramref name="held"/>: its turn (2) and the angles of its ends (5 and 6).</summary>
-    public static FamilyRecords Ellipsed(int[]? held = null, double across = 0.5, double along = 0.3)
+    public static FamilyRecords Ellipsed(int[]? held = null, double across = 0.5, double along = 0.3, bool inward = false)
     {
         const double radius = 2, height = 2;
         var rounded = Rounded();
-        var ellipse = new FamilyEllipse([radius - across, 0, height - along], [1, 0, 0], [0, 0, 1], across, along, 0, Math.PI / 2);
+        var ellipse = inward
+            ? new FamilyEllipse([radius, 0, height], [-1, 0, 0], [0, 0, 1], across, along, -Math.PI / 2, 0)
+            : new FamilyEllipse([radius - across, 0, height - along], [1, 0, 0], [0, 0, 1], across, along, 0, Math.PI / 2);
         int[] angles = held ?? [2, 5, 6];
         return rounded with
         {
@@ -1684,7 +1686,8 @@ internal static class SyntheticRevolution
             ],
             RadialDimensions = [],
             ArcEndAngles = [],
-            EllipseAngles = [.. angles.Select(parameter => new FamilyEllipseAngle(40, 43, parameter, parameter == 5 ? 0 : Math.PI / 2))],
+            EllipseAngles = [.. angles.Select(parameter => new FamilyEllipseAngle(40, 43, parameter,
+                parameter == 5 ? ellipse.StartAngle : ellipse.EndAngle))],
         };
     }
 
