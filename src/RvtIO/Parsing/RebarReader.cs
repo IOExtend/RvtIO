@@ -919,7 +919,7 @@ internal static partial class RebarReader
             else if (cls == container)
             {
                 // The stored type of a container depends neither on its host nor on its items; Scene checks the class it names.
-                if (readSceneTables && walk.RootRead
+                if (readSceneTables
                     && IntegerOf(byQueue.GetValueOrDefault(-1), "RebarContainer.m_rebarContainerTypeId") is > 0 and <= int.MaxValue and long stored)
                     reinforcement.Scene.TryAdd(id, new(ContainerTypeId: (int)stored));
                 if (ReadContainer(walker, walk, byQueue) is { } found) containers.TryAdd(id, found);
