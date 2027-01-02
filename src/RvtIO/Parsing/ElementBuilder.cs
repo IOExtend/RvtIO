@@ -705,6 +705,49 @@ internal static partial class ElementBuilder
         return ref CollectionsMarshal.GetValueRefOrAddDefault(opposed ??= [], index, out exists);
     }
 
+    // Drawing chooses the kept indices before all aliases are known. For shell membership, an undrawn copy
+    // belongs to the side that the shell actually draws, not necessarily the side it first mapped to.
+    private sealed class OpposedShellFaces(Dictionary<int, int> opposed, int[] remap,
+        Func<int, (bool Hidden, bool Drawn)> visibility)
+    {
+        private readonly Dictionary<int, int> _otherSide = ReverseSides(opposed);
+        private readonly HashSet<int> _drawn = [];
+        private bool _collected;
+
+        private static Dictionary<int, int> ReverseSides(Dictionary<int, int> opposed)
+        {
+            var sides = new Dictionary<int, int>(opposed.Count * 2);
+            foreach (var (first, second) in opposed)
+            {
+                sides.Add(first, second);
+                sides.Add(second, first);
+            }
+            return sides;
+        }
+
+        internal void BeginShell()
+        {
+            _drawn.Clear();
+            _collected = false;
+        }
+
+        internal int Map(int record, IReadOnlyList<int> shell)
+        {
+            int face = remap[record];
+            if (!_otherSide.TryGetValue(face, out int other) || !visibility(record).Hidden) return face;
+            if (!_collected)
+            {
+                // Only shells with a hidden alias need a second look. Do not guess a side if the shell
+                // lists both drawn caps or if neither cap has drawn evidence in this shell.
+                _collected = true;
+                foreach (int index in shell)
+                    if ((uint)index < (uint)remap.Length && _otherSide.ContainsKey(remap[index]) && visibility(index).Drawn)
+                        _drawn.Add(remap[index]);
+            }
+            return _drawn.Contains(other) && !_drawn.Contains(face) ? other : face;
+        }
+    }
+
     /// <summary>The decoded solid that lists each face record of a geometry, and the records that stand in each kept face. The
     /// reader takes the Geometry node of a face apart from the solids it builds from the edges, so two touching solids can be of
     /// one node. Filled at the first question, which few geometries ask.</summary>
@@ -863,6 +906,11 @@ internal static partial class ElementBuilder
         geometry.Faces = uniqueFaces;
 
         if (oldToNew == null) return;
+        var shellFaces = opposedFaces == null ? null : new OpposedShellFaces(opposedFaces, oldToNew, index =>
+        {
+            var drawn = sourceFaces[index].DisplayFace;
+            return (drawn.HiddenByVisibility && !drawn.Retired, drawn.GeometryNode >= 0 && IsPlain(drawn));
+        });
         var solidKeys = new HashSet<string>(StringComparer.Ordinal);
         var uniqueSolids = new List<GeoBrepSolid>();
         var taken = new HashSet<int>();
@@ -870,8 +918,13 @@ internal static partial class ElementBuilder
         {
             var mapped = new List<int>(solid.FaceIndices.Count);
             taken.Clear();
+            shellFaces?.BeginShell();
             foreach (int index in solid.FaceIndices)
-                if ((uint)index < oldToNew.Length && taken.Add(oldToNew[index])) mapped.Add(oldToNew[index]);
+            {
+                if ((uint)index >= oldToNew.Length) continue;
+                int face = shellFaces?.Map(index, solid.FaceIndices) ?? oldToNew[index];
+                if (taken.Add(face)) mapped.Add(face);
+            }
             Ordering.Ascending(CollectionsMarshal.AsSpan(mapped));
             if (mapped.Count < 4) continue;
             string key = $"{solid.IsClosed}:{string.Join(',', mapped)}";
@@ -2146,10 +2199,18 @@ internal static partial class ElementBuilder
 
         if (solids.Count > 0)
         {
-            int MappedFace(int i)
+            var shellFaces = preserveSourceFaces || opposedFaces == null || grepFaceToGeoFace == null ? null
+                : new OpposedShellFaces(opposedFaces, grepFaceToGeoFace, index =>
+                {
+                    var face = faces[index];
+                    return (face.GInfoFlags is uint flags && (flags & ProductRules.FaceActiveFlag) != 0
+                        && GRepParserV2.IsHiddenInstanceVariant(flags),
+                        face.GeometryNode >= 0 && !IsUndrawn(face) && !face.CurvedSurface && !ProductRules.IsVoidFormFace(face));
+                });
+            int MappedFace(int i, List<int> shell)
             {
                 if ((uint)i >= (uint)faces.Count) return -1;
-                return grepFaceToGeoFace == null ? i : grepFaceToGeoFace[i];
+                return shellFaces?.Map(i, shell) ?? grepFaceToGeoFace?[i] ?? i;
             }
 
             geo.BrepSolids = new();
@@ -2158,12 +2219,13 @@ internal static partial class ElementBuilder
             {
                 var indices = solid.FaceIndices;
                 if (indices.Count < 4) continue;
+                shellFaces?.BeginShell();
                 // A consecutive run of mapped faces is already distinct and in order.
-                int first = MappedFace(indices[0]);
+                int first = MappedFace(indices[0], indices);
                 if (first >= 0)
                 {
                     int length = 1;
-                    while (length < indices.Count && MappedFace(indices[length]) == first + length) length++;
+                    while (length < indices.Count && MappedFace(indices[length], indices) == first + length) length++;
                     if (length == indices.Count)
                     {
                         geo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = FaceIndexList.Run(first, length), IsClosed = solid.IsClosed });
@@ -2174,7 +2236,7 @@ internal static partial class ElementBuilder
                 (taken ??= new()).Clear();
                 foreach (int i in indices)
                 {
-                    int index = MappedFace(i);
+                    int index = MappedFace(i, indices);
                     if (index >= 0 && taken.Add(index)) mapped.Add(index);
                 }
                 if (mapped.Count >= 4)

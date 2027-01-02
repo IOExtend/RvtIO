@@ -691,11 +691,15 @@ public class ElementBuilderGeometryTests
     // Two unit boxes touch on x = 1, and a visibility-hidden copy of the left cap of the second one coincides with that cap. Whichever
     // record comes first, the second box keeps its own cap with its own normal, so both sides of the interface are drawn.
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
-    public void ATouchingCapStaysWhenAHiddenCopyOfTheOtherCapComesFirst(bool placed, bool hiddenFirst)
+    [InlineData(true, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, true)]
+    public void AHiddenTouchingCapKeepsItsOwnShell(bool placed, bool hiddenFirst, bool sameNode)
     {
         var faces = new List<(List<double[]> Ring, double[] Normal, int Node, bool Hidden)>();
         void Box(double x0, int node)
@@ -715,7 +719,8 @@ public class ElementBuilderGeometryTests
         if (hiddenFirst) faces.Insert(0, hidden);
         else faces.Add(hidden);
         List<int> Solid(int node) => faces.Select((face, index) => (face, index))
-            .Where(item => item.face.Node == node && !item.face.Hidden).Select(item => item.index).ToList();
+            .Where(item => item.face.Node == node).Select(item => item.index).ToList();
+        int Node(int node) => sameNode ? 1 : node;
 
         GeometryData geometry;
         if (placed)
@@ -724,7 +729,7 @@ public class ElementBuilderGeometryTests
             {
                 Faces = [.. faces.Select(face => new GeoFace([0, 0, 0], face.Normal)
                 {
-                    OuterVertices = face.Ring, GeometryNode = face.Node, PlacedFromHidden = face.Hidden,
+                    OuterVertices = face.Ring, GeometryNode = Node(face.Node), PlacedFromHidden = face.Hidden, PlaneSurface = true,
                 })],
                 BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = Solid(1) }, new GeoBrepSolid { IsClosed = true, FaceIndices = Solid(2) }],
             };
@@ -737,7 +742,7 @@ public class ElementBuilderGeometryTests
                 BoundingBox = [0, 0, 0, 2, 1, 1],
                 Faces = [.. faces.Select(face => new GRepFace
                 {
-                    XVector = face.Normal, Vertices = face.Ring, GeometryNode = face.Node,
+                    XVector = face.Normal, Vertices = face.Ring, GeometryNode = Node(face.Node), PlaneSurface = true,
                     GInfoFlags = face.Hidden ? ProductRules.FaceActiveFlag | 0xE0u : null,
                 })],
                 Solids = [new GRepSolid { IsClosed = true, FaceIndices = Solid(1) }, new GRepSolid { IsClosed = true, FaceIndices = Solid(2) }],
@@ -748,6 +753,26 @@ public class ElementBuilderGeometryTests
         Assert.Equal(2, plusX);
         Assert.Equal(2, minusX);
         Assert.Equal(2.0, volume, 9);
+        Assert.Equal(12, geometry.Faces.Count);
+        Assert.Equal(2, geometry.BrepSolids!.Count);
+        foreach (var (solid, shell) in geometry.BrepSolids.Select((solid, shell) => (solid, shell)))
+        {
+            var boundary = solid.FaceIndices.Select(index => geometry.Faces[index]).ToArray();
+            Assert.Equal(6, boundary.Length);
+            var cap = Assert.Single(boundary, face => face.OuterVertices is { } ring && ring.All(vertex => vertex[0] == 1));
+            Assert.Equal(shell == 0 ? 1 : -1, cap.DisplayFace.Normal[0]);
+
+            static (double, double, double) Point(double[] p) => (p[0], p[1], p[2]);
+            var edges = boundary.Select(face => Assert.IsType<List<double[]>>(face.OuterVertices)).SelectMany(ring => ring.Select((p, i) =>
+            {
+                var a = Point(p);
+                var b = Point(ring[(i + 1) % ring.Count]);
+                return a.CompareTo(b) < 0 ? (a, b) : (b, a);
+            })).GroupBy(edge => edge).ToArray();
+            Assert.Equal(12, edges.Length);
+            Assert.All(edges, edge => Assert.Equal(2, edge.Count()));
+        }
+        Assert.Equal(2.0, SolidQuantities.OfAllSolids(geometry)!.Value.Volume, 9);
     }
 
     // The symbol's own build keeps a hidden copy of its left cap as the boundary and draws it with the live record. Placed beside
