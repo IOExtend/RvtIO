@@ -436,6 +436,7 @@ public sealed partial class ParameterFormulaEvaluatorTests
     [InlineData(Round, -2.5, -2)]
     [InlineData(Round, -2.6, -3)]
     [InlineData(Round, 3, 3)]
+    [InlineData(Round, 4.500000000000027, 5)]
     [InlineData(RoundUp, 2.2, 3)]
     [InlineData(RoundUp, -2.2, -2)]
     [InlineData(RoundUp, 3, 3)]
@@ -447,6 +448,8 @@ public sealed partial class ParameterFormulaEvaluatorTests
 
     [Theory]
     [InlineData(Round, 2.4999999999999)]
+    [InlineData(Round, -2.4999999999999)]
+    [InlineData(Round, -2.5000000000001)]
     [InlineData(RoundUp, 2.0000000000001)]
     [InlineData(RoundDown, 2.9999999999999)]
     public void RefusesRoundingThatRevitMaySuppressNearAStep(long function, double argument) =>

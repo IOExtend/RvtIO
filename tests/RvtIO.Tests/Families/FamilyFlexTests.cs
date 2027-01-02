@@ -359,6 +359,70 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(["inconsistent", "inconsistent"], codes);
     }
 
+    // The radius of the loaded family is half its height by formula, but its symbol holds another number. The number stays while the
+    // height is the one of the symbol, and the formula counts again with another height; a host that gives a third number is refused.
+    [Theory]
+    [InlineData(2, 1.2, 1.2, null)]
+    [InlineData(3, 1.2, 1.5, null)]
+    [InlineData(3, 7, 1.5, null)]
+    [InlineData(2, 7, null, "unsupported-construct")]
+    public void ANumberTheSymbolHoldsAgainstItsFormulaStaysUntilWhatTheFormulaReadsChanges(double height, double given,
+        double? radius, string? code)
+    {
+        const long HostHeight = 701;
+        var (calc, host, _, _) = Stretchable(radiusByFormula: true);
+        var symbol = host.Symbols![0] with
+        {
+            Values = new Dictionary<long, double> { [OfTheInstanceHeight] = 2, [OfTheInstanceRadius] = 1.2 },
+        };
+        host = host with
+        {
+            Symbols = [symbol],
+            Associations = [new(Standing, OfTheInstanceRadius, HostRadius), new(Standing, OfTheInstanceHeight, HostHeight)],
+        };
+
+        var (values, refusal) = FamilyNested.Values(calc.Shape, calc.Placement, host,
+            new Dictionary<long, double> { [HostRadius] = given, [HostHeight] = height });
+
+        Assert.Equal(code, refusal?.Code);
+        Assert.Equal(radius, values?[SyntheticSweep.Width]);
+    }
+
+    // The radius is half a middle number, which is half the height, and the symbol holds another number than both formulas give. The
+    // radius cannot be kept, as what it was calculated from is not known.
+    [Fact]
+    public void ANumberKeptAgainstAFormulaThatReadsAnotherSuchNumberIsRefused()
+    {
+        const long HostHeight = 701, OfTheInstanceMiddle = 702;
+        var (calc, host, _, _) = Stretchable(radiusByFormula: true);
+        var walk = new WideBlockWalker.Walk();
+        var rows = new Dictionary<long, FamilyFormulas.Row>
+        {
+            [SyntheticSweep.Width] = new(SyntheticSweep.Width, StorageType.Double, HalfOf(walk, Spare), false, new(1)),
+            [Spare] = new(Spare, StorageType.Double, HalfOf(walk, SyntheticSweep.Height), false, new(1)),
+            [SyntheticSweep.Height] = new(SyntheticSweep.Height, StorageType.Double, null, false, new(2)),
+        };
+        var shape = new NestedShape
+        {
+            Link = new(999, 1, 5, new Dictionary<long, long>(calc.Shape.Link.HostToNested) { [OfTheInstanceMiddle] = Spare }),
+            Model = calc.Shape.Model, Formulas = new FamilyFormulas(FormulaWalker, walk, rows, []), TypeValues = calc.Shape.TypeValues,
+        };
+        var symbol = host.Symbols![0] with
+        {
+            Values = new Dictionary<long, double> { [OfTheInstanceHeight] = 2, [OfTheInstanceMiddle] = 1.2, [OfTheInstanceRadius] = 0.7 },
+        };
+        host = host with
+        {
+            Symbols = [symbol],
+            Associations = [new(Standing, OfTheInstanceRadius, HostRadius), new(Standing, OfTheInstanceHeight, HostHeight)],
+        };
+
+        var (_, refusal) = FamilyNested.Values(shape, calc.Placement, host,
+            new Dictionary<long, double> { [HostRadius] = 0.7, [HostHeight] = 2 });
+
+        Assert.Equal("unsupported-construct", refusal?.Code);
+    }
+
     // A stretch that takes the length through zero or beyond it draws no instance Revit would: the loaded family is refused.
     [Theory]
     [InlineData(-2.0)]

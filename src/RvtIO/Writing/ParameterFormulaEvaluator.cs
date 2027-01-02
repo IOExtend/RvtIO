@@ -256,7 +256,9 @@ internal static class ParameterFormulaEvaluator
         double floor = Math.Floor(value);
         if (value == floor)
             return value;
-        VerifyStableChange(value, floor + 0.5);
+        // A positive number at a half or above it goes up whether Revit takes it for the half or not; any other may go either way.
+        if (!(value > 0 && value >= floor + 0.5))
+            VerifyStableChange(value, floor + 0.5);
         return Math.Floor(value + 0.5);
     }
 

@@ -42,6 +42,11 @@ internal sealed record CutterOptions
 
     public double Z { get; init; } = 0.5;
 
+    /// <summary>A parameter of the host gives how high above its level the first instance stands.</summary>
+    public bool Raised { get; init; }
+
+    public double? LevelHeight { get; init; }
+
     /// <summary>The faces the file stores for the void of the loaded family; the box the void is when null.</summary>
     public Func<List<GeoFace>, List<GeoFace>>? VoidFaces { get; init; }
 
@@ -58,7 +63,7 @@ internal sealed record CutterOptions
 internal static class CutterWorld
 {
     public const int Plate = SyntheticFamily.Extrusion, StandIn = 200, Void = 201, SymbolId = 81, ArrayId = 80, Concrete = 30;
-    public const long Width = 100, Height = 101, Size = 110, Count = 102, SizeOfInstance = 555, Shows = 111;
+    public const long Width = 100, Height = 101, Size = 110, Count = 102, SizeOfInstance = 555, Shows = 111, Raise = 112;
     private const long Family = 999, Visibility = (long)BuiltInParameter.IS_VISIBLE_PARAM;
     public static readonly int[] Members = [60, 63, 64], Groups = [70, 71, 72];
     private static readonly double[][] Identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], Mirror = [[-1, 0, 0], [0, 1, 0], [0, 0, 1]];
@@ -68,8 +73,9 @@ internal static class CutterWorld
     private static Parameter Whole(long id, int value) => new() { Id = (int)id, StorageType = StorageType.Integer, Value = value };
 
     /// <summary>A type of the host: the size of the voids, the count of the array, and whether the instances are shown.</summary>
-    public static RvtFamilyType Type(double size, double count = 3, int shows = 1) =>
-        new($"{size} {count} {shows}", [Number(Width, 3), Number(Height, 2), Number(Size, size), Number(Count, count), Whole(Shows, shows)]);
+    public static RvtFamilyType Type(double size, double count = 3, int shows = 1, double raise = 0.5) =>
+        new($"{size} {count} {shows} {raise}",
+            [Number(Width, 3), Number(Height, 2), Number(Size, size), Number(Count, count), Whole(Shows, shows), Number(Raise, raise)]);
 
     // A face that looks the way its outline runs counter-clockwise about.
     private static GeoFace Face(params double[][] ring)
@@ -271,6 +277,10 @@ internal static class CutterWorld
         int[] ids = array ? Members : [Members[0]];
         var records = leaf with
         {
+            Planes = options.LevelHeight is double elevation
+                ? [.. leaf.Planes.Select(plane => plane.ClassName == "Level" ? plane with { ClassName = "RefPlane", Pinned = true } : plane),
+                    new(95, "Level", 0, [0, 0, elevation], [0, 0, 1])]
+                : leaf.Planes,
             Instances = [.. ids.Select((id, index) => new FamilyInstanceRecord(id, SymbolId, SymbolId, [options.Xs[index], options.Y, options.Z],
                 options.MirroredMember == index ? Mirror : Identity, -1, Shown: true))],
             Symbols = [new FamilySymbolRecord(SymbolId, Family, [], new Dictionary<int, FamilyLocalPlane>())],
@@ -278,6 +288,9 @@ internal static class CutterWorld
             [
                 .. leaf.Associations, .. ids.Select(id => new FamilyAssociation(id, SizeOfInstance, Size)),
                 .. options.Hideable ? [new FamilyAssociation(ids[0], Visibility, Shows)] : Array.Empty<FamilyAssociation>(),
+                .. options.Raised
+                    ? [new FamilyAssociation(ids[0], (long)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, Raise)]
+                    : Array.Empty<FamilyAssociation>(),
             ],
             CutForms = new Dictionary<int, IReadOnlyList<int>> { [Plate] = ids },
         };
@@ -388,6 +401,25 @@ public class FamilyCutFormMeshTests
 
     private static double Volume(RvtDocument document, int type = 0) => ClosedSolid.Volume(CutterWorld.Drawn(Compute(document, type)));
 
+    // The void is 1.5 wide and 0.75 deep in the plate, from the height the type gives the instance up to the top at 2.
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(1)]
+    public void AnInstanceRaisedByAParameterStandsWhereEachTypePutsIt(double raise)
+    {
+        var document = CutterWorld.Document(new CutterOptions { Raised = true }, CutterWorld.Type(3), CutterWorld.Type(3, raise: raise));
+
+        Assert.Equal(6 - 1.5 * 0.75 * (2 - raise), Volume(document, 1), 1e-9);
+    }
+
+    [Fact]
+    public void ASavedHeightThatDoesNotGiveTheStoredPlaceOfAnInstanceIsRefused()
+    {
+        var refusal = Compute(CutterWorld.Document(new CutterOptions { Raised = true }, CutterWorld.Type(3, raise: 0.7))).Refusal;
+
+        Assert.Equal(("saved-state-mismatch", $"relation of {CutterWorld.Members[0]}"), (refusal?.Code, refusal?.Detail));
+    }
+
     [Fact]
     public void ThePlateIsCutByTheVoidOfItsInstanceAsTheFileStoresIt()
     {
@@ -476,7 +508,7 @@ public class FamilyCutFormMeshTests
     [InlineData(false, 0)]
     [InlineData(false, 2.5)]
     [InlineData(false, -1)]
-    [InlineData(false, FamilyArrayPlace.MaxCutterMembers + 1)]
+    [InlineData(false, FamilyArrayPlace.MaxExtendedMembers + 1)]
     [InlineData(false, 1001)]
     [InlineData(false, int.MaxValue)]
     [InlineData(true, 4)]

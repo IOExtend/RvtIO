@@ -159,7 +159,8 @@ symbol or a reference line of it across the dimension that a dimension measures,
 a type that gives the instance other values is not computed),
 and of an extrusion or a blend that the file stores cut by instances of a loaded family that holds only voids and the form that
 stands for the face it is placed on (the form is built whole and cut by the voids of the instances a type shows, as a combination
-with voids is; the members of an array of such instances beyond the members the file stores stand along the line of its first
+with voids is; the members of an array of such instances, and of an array of drawn members that look alike, stand at one step
+and hold the second of them, beyond the members the file stores stand along the line of its first
 two, which the output of Revit for this kind of file shows and the file does not say; the cut of the saved type must be the one
 the file stores, in the same planes with as many faces in each, with each instance cutting something, and an instance that a
 parameter hides, a void further than any model reaches, an array of more than 100 members, and voids that leave nothing of the

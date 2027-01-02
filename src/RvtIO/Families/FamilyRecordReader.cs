@@ -561,12 +561,13 @@ internal static class FamilyRecordReader
     private const int MaxCombinationDepth = 64;
 
     /// <summary>A combination has no settings of its own: it shows the forms it combines. What Revit shows of it is
-    /// established when every solid member is off at the Fine detail level, which no type changes: it is not shown (compared
-    /// with families exported from Revit 2022). Otherwise when every solid member is shown, or the saved type hides them all,
+    /// established when every solid member is off at the Fine detail level, or unchecked as visible with no parameter to check
+    /// it or to show a combination that holds it, which no type changes: it is not shown (compared with families exported from Revit 2022).
+    /// Otherwise when every solid member is shown, or the saved type hides them all,
     /// and no parameter can show one of them without the combination: one that shows the combination shows every solid member,
     /// and only that one hides it.</summary>
     internal static (bool? Shown, bool? Hidden) Combined(int key, Dictionary<int, ElementRecord> own,
-        ILookup<int, int> membersOf, Dictionary<int, Element> elements, HashSet<int> visited, int depth = 0)
+        ILookup<int, int> membersOf, Dictionary<int, Element> elements, HashSet<int> visited, int depth = 0, bool underParameter = false)
     {
         // A family nests a few levels of combinations; a file with more is not established, rather than followed to the end.
         if (depth > MaxCombinationDepth || !visited.Add(key)) return (null, null);
@@ -577,10 +578,11 @@ internal static class FamilyRecordReader
         {
             if (!own.TryGetValue(member, out var record)) return (null, null);
             if (record.Cutting) continue;
-            var settings = record.IsCombination ? Combined(member, own, membersOf, elements, visited, depth + 1)
+            var settings = record.IsCombination ? Combined(member, own, membersOf, elements, visited, depth + 1, underParameter || parameter != null)
                 : Settings(elements[member], record.VisibilityFlags, record.VisibilityDriven);
-            // Only this rule says a combination is not shown; a form says so by its flags, not by its checkbox.
-            if (record.IsCombination ? settings.Shown == false : (record.VisibilityFlags & FamilyRules.ShownInFineFlag) == 0)
+            // Only this rule says a combination is not shown; a form says so by its flags, or by a checkbox nothing drives.
+            if (record.IsCombination ? settings.Shown == false
+                : (record.VisibilityFlags & FamilyRules.ShownInFineFlag) == 0 || settings is (false, false) && parameter == null && !underParameter)
             {
                 offAtFine = true;
                 continue;

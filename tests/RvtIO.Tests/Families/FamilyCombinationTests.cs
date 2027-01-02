@@ -395,6 +395,31 @@ public class FamilyCombinationTests
         Assert.Equal((shown, hidden), FamilyRecordReader.Combined(1, records, membersOf, elements, []));
     }
 
+    // A solid unchecked as visible with no parameter to check it is shown in no type, as one off at Fine: a combination of
+    // such solids only is not shown. Where a parameter drives the checkbox, or shows the combination that holds them, what a type
+    // shows is not established.
+    [Theory]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, null, null)]
+    [InlineData(false, true, null, null)]
+    public void ACombinationOfUncheckedSolidsIsNotShown(bool driven, bool combinationDriven, bool? shown, bool? hidden)
+    {
+        var records = new Dictionary<int, FamilyRecordReader.ElementRecord>
+        {
+            [1] = JoinRecord(0) with { VisibilityParameter = combinationDriven ? 7 : null },
+            [2] = FormRecord(0, true) with { VisibilityDriven = driven },
+        };
+        var elements = new Dictionary<int, Element> { [2] = Form(2, 0, false) };
+        elements[2].Parameters[0].Value = 0;
+
+        Assert.Equal((shown, hidden), FamilyRecordReader.Combined(1, records, new[] { 2 }.ToLookup(_ => 1), elements, []));
+        // As a member of another combination it tells the same.
+        records[3] = records[1];
+        records[1] = JoinRecord(0) with { VisibilityParameter = records[3].VisibilityParameter };
+        records[3] = records[3] with { VisibilityParameter = null };
+        Assert.Equal((shown, hidden), FamilyRecordReader.Combined(1, records, new[] { (1, 3), (3, 2) }.ToLookup(x => x.Item1, x => x.Item2), elements, []));
+    }
+
     // A combination that no type draws is not read: that it refers to its forms moves none of them. One that is drawn and is
     // not read is content the model does not have.
     [Theory]

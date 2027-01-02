@@ -2086,6 +2086,43 @@ public class FamilyArcTests
         Assert.Equal([null, "inconsistent"], codes);
     }
 
+    // Where the dimensions give both semi-axes of a quarter of an ellipse, the labels size it though the sketch does not wholly
+    // hold it: here the one along Y is locked and the one along X labelled, and nothing but the ellipse places its corners. Of more
+    // than a quarter that was not measured.
+    [Fact]
+    public void AQuarterEllipseWhoseSemiAxesAreDimensionedFollowsItsLabelsWhereTheSketchDoesNotHoldIt()
+    {
+        static FamilyRecords Sized(FamilyRecords records, int plane, double along) => records with
+        {
+            Dimensions = [.. records.Dimensions, SyntheticFamily.Alignment(37, 1, (plane, 0, -1), (42, 1, -1)),
+                SyntheticFamily.Linear(38, 1, 12, [(42, 7, -1), (42, 1, -1)], [1], [-1], [along])],
+        };
+        var half = SyntheticArcs.EllipsedLeaf([2, 5]);
+        // The ellipse runs from the front corner of the right side to the back.
+        var quarter = half with
+        {
+            Lines = [.. half.Lines.Select(line => line.Id switch
+            {
+                41 => line with { End = [1.5, -0.5, 0] },
+                42 => line with
+                {
+                    Start = [1.5, -0.5, 0], End = [0.9, 0.5, 0],
+                    Ellipse = line.Ellipse! with { Center = [0.9, -0.5, 0], YRadius = 1, StartAngle = 0 },
+                },
+                _ => line,
+            })],
+            EllipseAngles = [.. half.EllipseAngles.Select(angle => angle.Parameter == 5 ? angle with { Angle = 0 } : angle)],
+        };
+
+        var (model, positions) = Solve(Sized(quarter, 5, 1), (Radius, 0.9));
+
+        var arc = model.Extrusions[0].Arcs![0][1]!.Value;
+        Assert.Equal(0.9, positions[arc.Radius], 1e-9);
+        Assert.Equal(1, positions[arc.RadiusV!.Value], 1e-9);
+        Assert.Equal("inconsistent", FamilySolver.Solve(Model(Sized(half, 4, 0.5)),
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Radius] = 0.9 }).Refusal?.Code);
+    }
+
     // What the sketch does not hold of an ellipse the other relations may place: its centre on the middle plane, its end on the
     // right plane, the lengths of its semi-axes and the corners where it ends. The ellipse then follows them.
     [Fact]

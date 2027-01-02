@@ -84,20 +84,22 @@ public class FamilyCutFormTests
         Assert.Equal($"array {CutterWorld.ArrayId} of cutters and other instances", refusal?.Detail);
     }
 
-    // Seen from the file a count may be taken, not put: no more than a bound, for an array that holds its second member, never
+    // A count beyond the stored members is taken up to a bound, for an array that holds its second member, cutters or not; never
     // fewer than two or a fraction.
     [Theory]
     [InlineData(false, false, 1, false)]
     [InlineData(false, false, 2, true)]
     [InlineData(false, false, 3, true)]
-    [InlineData(false, false, 4, false)]
+    [InlineData(false, false, 4, true)]
+    [InlineData(false, false, FamilyArrayPlace.MaxExtendedMembers + 1, false)]
+    [InlineData(false, true, 4, false)]
     [InlineData(true, false, 4, true)]
-    [InlineData(true, false, FamilyArrayPlace.MaxCutterMembers, true)]
-    [InlineData(true, false, FamilyArrayPlace.MaxCutterMembers + 1, false)]
+    [InlineData(true, false, FamilyArrayPlace.MaxExtendedMembers, true)]
+    [InlineData(true, false, FamilyArrayPlace.MaxExtendedMembers + 1, false)]
     [InlineData(true, true, 3, true)]
     [InlineData(true, true, 4, false)]
     [InlineData(true, false, 2.5, false)]
-    public void ACountBeyondTheStoredMembersIsTakenOnlyForCuttersThatHoldTheirSecondMember(bool cutter, bool lastHeld, double count,
+    public void ACountBeyondTheStoredMembersIsTakenForArraysThatHoldTheirSecondMember(bool cutter, bool lastHeld, double count,
         bool taken)
     {
         var place = new FamilyArrayPlace(CutterWorld.ArrayId, CutterWorld.Count, 0, 3, lastHeld) { Cutter = cutter };

@@ -750,6 +750,9 @@ internal static class FamilyCombine
     {
         if (Split(faces, solids, paint, positions) is not { } split || split.Pieces.Count != paint.Pieces || !split.Runs.SequenceEqual(paint.Runs)
             || !Order(paint, positions).SequenceEqual(paint.Order)) return null;
+        static IEnumerable<string> Kinds(IEnumerable<IReadOnlyList<int>> pieces) =>
+            pieces.Select(along => string.Join(' ', along)).Order(StringComparer.Ordinal);
+        if (paint.Whole.Count > 0 && !Kinds(split.Pieces.Values).SequenceEqual(Kinds(paint.Whole))) return null;
         // The kind of a piece: the number of its paint, or that of the faces when it has none.
         var kind = new int[split.Graph.Cycles.Count];
         foreach (int piece in split.Pieces.Keys) kind[piece] = paint.Regions.Count + 1 + split.Pieces[piece][0];
@@ -812,7 +815,14 @@ internal static class FamilyCombine
             }
         }
         var named = new HashSet<int>();
-        foreach (var marks in paint.Marks.GroupBy(mark => mark.Material))
+        // A mark paints the face of its number. The history also numbers pieces that a face would have where the splitter met other
+        // edges: where every face and region of the stored shape is numbered and none has the number of a mark, it paints nothing
+        // here, nor in a type whose every piece is of the same face and lies along the same sides of the lines (Whole).
+        var there = stored.Select(face => face.GInfoFlags == null ? (int?)null : face.GInfoTag)
+            .Concat(stored.SelectMany(face => face.SurfaceRegions ?? []).Select(region => region.Tag)).ToHashSet();
+        var drawn = paint.Marks.Where((_, i) => there.Contains(null) || paint.Tags.Count == 0 || there.Contains(paint.Tags[i]) || paint.Tags[i] == null)
+            .ToList();
+        foreach (var marks in drawn.GroupBy(mark => mark.Material))
         {
             bool Between(int piece, IReadOnlyList<int> lines) => split.Pieces[piece] is { Count: > 2 } along
                 && Enumerable.Range(0, along.Count / 3).All(i => lines.Contains(along[3 * i + 1]));
@@ -827,6 +837,7 @@ internal static class FamilyCombine
         return paint with
         {
             Pieces = split.Pieces.Count, Runs = split.Runs, Order = Order(paint, positions),
+            Whole = drawn.Count < paint.Marks.Count ? [.. split.Pieces.Values] : [],
             Regions = [.. named.Order().Select(piece => (regions[piece], (IReadOnlyList<int>)split.Pieces[piece]))],
         };
     }

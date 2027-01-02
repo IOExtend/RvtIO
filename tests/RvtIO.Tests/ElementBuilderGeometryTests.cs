@@ -1924,6 +1924,25 @@ public class ElementBuilderGeometryTests
         Assert.Throws<InvalidDataException>(() => body.ReadFaces[0]);
     }
 
+    // A paint mark names a region by the number of its face: both ways a geometry is kept have to give the number back.
+    [Theory]
+    [InlineData(5)]
+    [InlineData(null)]
+    public void TheNumberOfASurfaceRegionIsKept(int? tag)
+    {
+        var source = TriangleAt(0);
+        source.Faces[0].SurfaceRegions = [new(8, [[0, 0, 0], [1, 0, 0], [0, 1, 0]], []) { Tag = tag }];
+        using var bytes = new MemoryStream();
+        using (var writer = new BinaryWriter(bytes, System.Text.Encoding.UTF8, leaveOpen: true))
+            Assert.True(new BrowserGRepWire(writer: writer).TryWrite(source));
+        Assert.Equal(tag, Assert.Single(new BrowserGRepWire(bytes.ToArray()).ReadRecord(0, (int)bytes.Length).Faces[0].SurfaceRegions!).Tag);
+
+        using var scratch = new MemoryStream();
+        var body = ElementBuilder.BuildGeometryData(source)!;
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(new Element { Geometry = body });
+        Assert.Equal(tag, Assert.Single(body.ReadFaces[0].SurfaceRegions!).Tag);
+    }
+
     [Fact]
     public void FacePagesOfTwoStoredBodiesReadBackWhenTheirReadsAlternate()
     {

@@ -595,6 +595,8 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             writer.Write(region.MaterialId);
             WriteRing(writer, region.Outer);
             WriteRings(writer, region.Holes);
+            writer.Write(region.Tag.HasValue);
+            if (region.Tag is int tag) writer.Write(tag);
         }
     }
 
@@ -605,7 +607,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         CheckCount(count, 3 * sizeof(int), reader.Remaining);
         var regions = new List<SurfaceMaterialRegion>(count);
         for (int i = 0; i < count; i++)
-            regions.Add(new(reader.ReadInt32(), ReadRing(ref reader)!, ReadRings(ref reader)!));
+            regions.Add(new(reader.ReadInt32(), ReadRing(ref reader)!, ReadRings(ref reader)!) { Tag = reader.ReadBoolean() ? reader.ReadInt32() : null });
         return regions;
     }
 

@@ -101,6 +101,27 @@ internal sealed class FamilyFormulas
     /// <summary>Whether a formula names <paramref name="id"/>, in whichever branch of it.</summary>
     internal bool Reads(long id) => _walk.Captures.Any(c => c.Key == "formula-reference" && c.Integer == id);
 
+    /// <summary>The parameters the formula of <paramref name="id"/> names, in whichever branch and through the formulas of those.</summary>
+    internal IReadOnlySet<long> ReadsOf(long id)
+    {
+        var reads = new HashSet<long>();
+        var slots = _walk.Captures.ToLookup(c => c.QueueIndex);
+        var seen = new HashSet<int>();
+        var open = new Stack<int>();
+        if (_rows.TryGetValue(id, out var row) && row.Formula is int first) open.Push(first);
+        while (open.TryPop(out int slot))
+        {
+            if (!seen.Add(slot)) continue;
+            foreach (var capture in slots[slot])
+                if (capture.Key != "formula-reference")
+                {
+                    if (capture.QueuePosition > 0) open.Push(capture.QueuePosition);
+                }
+                else if (reads.Add(capture.Integer) && _rows.TryGetValue(capture.Integer, out var read) && read.Formula is int next) open.Push(next);
+        }
+        return reads;
+    }
+
     /// <summary>The parameters formulas calculate from <paramref name="id"/>, in whichever branch and through others; null where a
     /// reference to one is in no formula of a parameter, as what it gives is then not known.</summary>
     internal IReadOnlySet<long>? CalculatedFrom(long id)
@@ -324,7 +345,7 @@ internal sealed class FamilyFormulas
     /// length or angle without a formula that is given no value and that no formula reads is left out. Or why it cannot be done.</summary>
     internal (Dictionary<long, double>? Values, RvtFamilyRefusal? Refusal) Evaluate(Func<long, double?> input, int maxDepth = MaxDepth,
         Func<long, string?>? text = null, bool givenOnly = false, Action<long, string>? writtenText = null,
-        bool asciiKeys = false, Func<long, long?>? elementId = null, bool skipMeasured = false)
+        bool asciiKeys = false, Func<long, long?>? elementId = null, bool skipMeasured = false, Func<long, double?>? kept = null)
     {
         var memo = new Dictionary<long, Val>();
         var active = new HashSet<long>();
@@ -352,7 +373,8 @@ internal sealed class FamilyFormulas
             if (!_rows.TryGetValue(id, out var row)) throw new Refused("unrecognized-reference", "formula parameter " + Text(id));
             if (!active.Add(id)) throw new Refused("unsupported-construct", "formulas of parameter " + Text(id) + " depend on each other");
             Val value;
-            if (row.Formula is int slot)
+            if (kept?.Invoke(id) is double stale) value = new(stale);
+            else if (row.Formula is int slot)
             {
                 value = Visit(slot);
                 if (value.Text != null != (row.Storage == StorageType.String))

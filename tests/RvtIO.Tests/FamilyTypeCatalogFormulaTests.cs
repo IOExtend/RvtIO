@@ -690,6 +690,45 @@ public sealed partial class ParameterFormulaEvaluatorTests
     }
 
     [Theory]
+    [InlineData(null, 4)]
+    [InlineData("a", 4)]
+    [InlineData("b", 2)]
+    public void ANestedLookupKeepsTheStoredWidthUntilItsCaptionChanges(string? caption, double expected)
+    {
+        const int instance = 20, symbol = 10, family = 999;
+        const long hostCaption = 301, hostWidth = 302;
+        var (walk, root) = Tree(Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Ref(In)));
+        var shape = new NestedShape
+        {
+            Link = new(family, 1, 5, new Dictionary<long, long> { [In] = In, [Out] = Out }),
+            Model = new FamilyModel([], [], []),
+            Formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
+            {
+                [In] = new(In, StorageType.String, null, false, new(Text: "b")),
+                [Out] = new(Out, StorageType.Double, root, false, new(2)),
+            }, [new("sizes", ["Name", "Key", "Width"], [["one", "a", 1.0], ["two", "b", 2.0]])]),
+            TypeValues = new Dictionary<long, double> { [Out] = 2 },
+        };
+        var host = SyntheticFamily.Leaf() with
+        {
+            Symbols = [new(symbol, family, [], new Dictionary<int, FamilyLocalPlane>())
+            {
+                Texts = new Dictionary<long, string> { [In] = "a" },
+                Values = new Dictionary<long, double> { [Out] = 4 },
+            }],
+            Associations = caption == null ? [new(instance, Out, hostWidth)] : [new(instance, Out, hostWidth), new(instance, In, hostCaption)],
+            HostTexts = new Dictionary<long, IReadOnlyList<string>> { [hostCaption] = ["a", "b"] },
+        };
+        var placement = new FamilyPlacement(instance, symbol, symbol, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null);
+
+        var (values, refusal) = FamilyNested.Values(shape, placement, host,
+            new Dictionary<long, double> { [hostWidth] = 4, [hostCaption] = caption == "b" ? 1 : 0 });
+
+        Assert.Null(refusal);
+        Assert.Equal(expected, values![Out]);
+    }
+
+    [Theory]
     [InlineData(true, "é", null)]
     [InlineData(false, "é", 7.0)]
     [InlineData(false, "plain", 9.0)]

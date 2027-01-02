@@ -729,8 +729,43 @@ public static class ElementMeshes
             if (failed > 0) return Refused("degenerate-geometry", id);
             elements.Add(new ElementMesh { ElementId = id, Meshes = meshes, Coverage = MeshCoverage.Complete });
         }
-        return new(elements, null);
+        return AddMembers(model, values, elements) is { } unalike ? new(null, unalike) : new(elements, null);
     }
+
+    // The members a type gives an array of drawn instances beyond those the file stores: each is the second one moved on by the step
+    // between the first two. Nothing says which member Revit copies, so the stored ones must draw alike, one step apart.
+    private static RvtFamilyRefusal? AddMembers(FamilyModel model, IReadOnlyDictionary<long, double> values, List<ElementMesh> elements)
+    {
+        foreach (var array in model.Placements.Where(item => item.Array is { Cutter: false }).GroupBy(item => item.Array!.ArrayId))
+        {
+            var place = array.First().Array!;
+            // A larger count of any other array is one only a type that hides every member keeps (UnstoredCount).
+            if (place.Count(values) is not int count || count <= place.Stored || array.All(item => !IsShown(item.VisibilityParameterId, values)))
+                continue;
+            var members = array.OrderBy(item => item.Array!.Index)
+                .Select(item => elements.FindIndex(element => element.ElementId == item.ElementId)).ToList();
+            if (members.Count != place.Stored || members.Contains(-1)) return new("unsupported-construct", $"members of array {array.Key}");
+            var drawn = members.Select(at => elements[at].Meshes).ToList();
+            if (drawn[0].Count == 0 || drawn[1].Count == 0) return new("unsupported-construct", $"members of array {array.Key} differ");
+            double[] step = [.. Enumerable.Range(0, 3).Select(axis => drawn[1][0].Positions[axis] - drawn[0][0].Positions[axis])];
+            if (drawn.Where((meshes, index) => !MovedAlike(drawn[0], meshes, step, index)).Any())
+                return new("unsupported-construct", $"members of array {array.Key} differ");
+            var second = elements[members[1]];
+            elements[members[1]] = new ElementMesh
+            {
+                ElementId = second.ElementId, Coverage = second.Coverage,
+                Meshes = [.. second.Meshes, .. Enumerable.Range(place.Stored, count - place.Stored)
+                    .SelectMany(index => drawn[1].Select(mesh => Moved(mesh, [], [0, 0, 0], [.. step.Select(by => by * (index - 1))])))],
+            };
+        }
+        return null;
+    }
+
+    // Whether one list of meshes is the other moved by a number of steps.
+    private static bool MovedAlike(IReadOnlyList<TriangleMesh> first, IReadOnlyList<TriangleMesh> other, double[] step, int steps) =>
+        first.Count == other.Count && first.Zip(other).All(pair => pair.First.MaterialId == pair.Second.MaterialId
+            && pair.First.Indices.SequenceEqual(pair.Second.Indices) && pair.First.Positions.Length == pair.Second.Positions.Length
+            && pair.First.Positions.Select((value, at) => Math.Abs(value + steps * step[at % 3] - pair.Second.Positions[at])).All(off => off <= StoredTolerance));
 
     // The faces of a combination with its painted pieces; null where a type does not tell them.
     private static List<GeoFace>? Painted(List<GeoFace> faces, IReadOnlyList<IReadOnlyList<GeoFace>> solids, FamilyCombination combination,
@@ -1209,7 +1244,7 @@ public static class ElementMeshes
         // A shape that is incomplete in the saved type cannot be computed complete in another.
         if (gaps.Length > 0) return No("unsupported-construct", "incomplete: " + string.Join(", ", gaps));
         if (family.Records is not { } records) return No("unrecognized-reference", "the records of the family");
-        var (model, refusal) = FamilyModelBuilder.Build(records with { AssumedMeasured = family.AssumedMeasured });
+        var (model, refusal) = FamilyModelBuilder.Build(records with { AssumedMeasured = family.AssumedMeasured, IsLoadedFamily = loaded });
         if (model == null) return No(refusal!.Code, refusal.Detail);
         // The formulas of loaded profile families that are calculated for each type replace the hold of those profiles as saved.
         var profile = FamilyProfileValues.Of(model, types);

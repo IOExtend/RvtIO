@@ -89,6 +89,29 @@ public class FamilyProfileValuesTests
         Assert.Single(profile.Lifted);
     }
 
+    // The host drives a parameter that has a formula of its own (a slope and the angle of that slope), and the profile has a length
+    // that formulas give: the length is calculated, and a type in which the formula and the host give two numbers is refused.
+    [Fact]
+    public void AFormulaOfAParameterTheHostDrivesHasToGiveWhatTheHostDoes()
+    {
+        const long Angle = 400;
+        var formulas = new FamilyLoadedFormulas((given, _) => (new Dictionary<long, double>
+        {
+            [Inside] = given(Inside)!.Value, [Thickness] = given(Inside)!.Value * 1.25, [Angle] = given(Inside)!.Value * 10,
+        }, null), new HashSet<long>());
+        var profile = Formulated(formulas);
+        var model = Built(Swept(profile with
+        {
+            Parameters = new Dictionary<long, long>(profile.Parameters) { [Angle] = Height },
+            Records = profile.Records with { FormulaParameterIds = new HashSet<long> { Thickness, Angle } },
+        }));
+
+        var values = FamilyProfileValues.Of(model, new(0, [Deep(0.2), Deep(0.4)]));
+
+        Assert.Equal(0.25, values.Values[0][Own(model)]);
+        Assert.Equal([null, $"unsupported-construct formula of the profile does not give what the host drives {Angle}"], values.Refusals.Select(Show));
+    }
+
     [Fact]
     public void ATypeThatGivesAHostParameterNeitherANumberNorATextIsRefused()
     {
@@ -135,6 +158,14 @@ public class FamilyProfileValuesTests
 
         Assert.Equal([0.25, 0.5], profile.Values.Select(values => values[Own(model)]));
         Assert.Single(profile.Lifted);
+
+        // With a formula of its own the text is not the one the host gives, and a text is not compared: the profile stays held.
+        var formulated = model with
+        {
+            ProfileFormulas = [model.ProfileFormulas[0] with { Formulated = new HashSet<long> { Key } }],
+        };
+
+        Assert.Empty(FamilyProfileValues.Of(formulated, new(0, [Sized("A"), Sized("B")])).Lifted);
     }
 
     // The symbol of a family keeps a whole number apart from the others, whose place then holds zero.
