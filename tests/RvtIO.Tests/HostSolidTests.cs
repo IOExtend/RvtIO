@@ -330,10 +330,13 @@ public class HostSolidTests
     }
 
     [Theory]
-    [InlineData(1.5e-7)]
-    [InlineData(0.00025)]
-    [InlineData(0.1)]
-    public void SlopedFloorWithSplitCapsKeepsItsSceneQuantities(double slope)
+    [InlineData(1.5e-7, false)]
+    [InlineData(0.00025, false)]
+    [InlineData(0.1, false)]
+    // the seam of the right patch is one bit off the seam of the left, as a rounded coordinate can make it
+    [InlineData(1.5e-7, true)]
+    [InlineData(0.125, true)]
+    public void SlopedFloorWithSplitCapsKeepsItsSceneQuantities(double slope, bool roundedSeam)
     {
         // Join two half plates without their interface. The cap seam and the side subdivisions share actual edges.
         var geometry = Box(5, 4, 1, volume: 20);
@@ -341,6 +344,9 @@ public class HostSolidTests
         geometry.Faces.RemoveAt(3);
         right.Faces.RemoveAt(5);
         foreach (var point in right.Faces.SelectMany(face => face.OuterVertices!)) point[0] += 5;
+        if (roundedSeam)
+            foreach (var point in right.Faces.SelectMany(face => face.OuterVertices!))
+                if (point[0] == 5) point[0] = Math.BitIncrement(5);
         geometry.Faces.AddRange(right.Faces);
         geometry.Faces[0].OuterVertices!.Reverse();
         geometry.Faces[6].OuterVertices!.Reverse();
@@ -380,6 +386,105 @@ public class HostSolidTests
                 if (!hole || x != 1 || y != 1)
                     faces.Add(([Point(x, y), Point(x + 1, y), Point(x + 1, y + 1), Point(x, y + 1)], false));
         Assert.Equal(perimeter, RvtIO.Geometry.BrepMeasures.PlanBoundaryLength(faces));
+    }
+
+    [Theory]
+    [InlineData(true, null)]  // the patches go round an opening, so neither side is the larger one
+    [InlineData(false, 80d)]  // the same patches fill the hole: the larger side is the area
+    public void WallWithUnevenSidesSplitAroundAnOpeningHasNoArea(bool opening, double? expected)
+    {
+        var wall = Measure("SWall", SplitUnevenWall(opening), width: 1, cutout: true, hasDriveLine: true);
+        Assert.Equal(expected, wall.SolidSizes!.Area is { } value ? Math.Round(value, 6) : null);
+    }
+
+    /// <summary>A wall 8 ft high and 1 ft thick, whose sides are 10 and 9 ft long. Each side is cut into patches that share their
+    /// seams; with <paramref name="opening"/> they go round a 2-by-2-ft hole through the wall, and without it the middle patch fills
+    /// that hole. Both ends are split where the patches meet them.</summary>
+    private static GeometryData SplitUnevenWall(bool opening)
+    {
+        var faces = new List<GeoFace>();
+        void Add(double[][] ring, double[] normal)
+        {
+            var loop = ring.ToList();
+            var face = new GeoFace { PlaneSurface = true, OuterVertices = loop };
+            // Every face leaves the solid, so its winding follows the normal it should have.
+            if (RvtIO.Geometry.BrepMeasures.FaceUnitNormal(face) is { } actual && actual[0] * normal[0] + actual[1] * normal[1] + actual[2] * normal[2] < 0)
+                loop.Reverse();
+            faces.Add(face);
+        }
+        // Each side is a ring of (x, z) points; the collinear points are where the neighbouring patches meet.
+        void Side(double y, double length, double[] normal)
+        {
+            double[] Point(double x, double z) => [x, y, z];
+            Add([Point(0, 0), Point(length, 0), Point(length, 3), Point(6, 3), Point(4, 3), Point(0, 3)], normal);
+            Add([Point(0, 5), Point(4, 5), Point(6, 5), Point(length, 5), Point(length, 8), Point(0, 8)], normal);
+            Add([Point(0, 3), Point(4, 3), Point(4, 5), Point(0, 5)], normal);
+            Add([Point(6, 3), Point(length, 3), Point(length, 5), Point(6, 5)], normal);
+            if (!opening) Add([Point(4, 3), Point(6, 3), Point(6, 5), Point(4, 5)], normal);
+        }
+        Side(0, 10, [0, -1, 0]);
+        Side(1, 9, [0, 1, 0]);
+        foreach (var (a, b) in new[] { (0d, 3d), (3d, 5d), (5d, 8d) })
+        {
+            Add([[0, 0, a], [0, 0, b], [0, 1, b], [0, 1, a]], [-1, 0, 0]);
+            Add([[10, 0, a], [9, 1, a], [9, 1, b], [10, 0, b]], [1, 1, 0]);
+        }
+        Add([[0, 0, 0], [10, 0, 0], [9, 1, 0], [0, 1, 0]], [0, 0, -1]);
+        Add([[0, 0, 8], [0, 1, 8], [9, 1, 8], [10, 0, 8]], [0, 0, 1]);
+        if (opening)
+        {
+            Add([[4, 0, 3], [4, 1, 3], [4, 1, 5], [4, 0, 5]], [1, 0, 0]);
+            Add([[6, 0, 3], [6, 0, 5], [6, 1, 5], [6, 1, 3]], [-1, 0, 0]);
+            Add([[4, 0, 3], [6, 0, 3], [6, 1, 3], [4, 1, 3]], [0, 0, 1]);
+            Add([[4, 0, 5], [4, 1, 5], [6, 1, 5], [6, 0, 5]], [0, 0, -1]);
+        }
+        return new()
+        {
+            Faces = faces,
+            BrepSolids = [new() { IsClosed = true, FaceIndices = Enumerable.Range(0, faces.Count).ToList() }],
+            NodeMeasures = [new MeshNodeMeasure(0, 0, opening ? 72 : 76)],
+        };
+    }
+
+    [Theory]
+    [InlineData("native", 80d)] // the wall has no decoded driver: its native curve direction gives the drive line
+    [InlineData("line", 80d)]   // and with no native direction, its location line
+    [InlineData("arc", null)]   // an arc location gives no drive line
+    [InlineData("none", null)]
+    public void WallCutTakesItsDriveLineFromTheNativeCurveOrTheLocation(string source, double? expected)
+    {
+        var wall = Box(10, 1, 8, volume: 76);
+        foreach (var point in wall.Faces.SelectMany(face => face.OuterVertices!))
+            if (point[0] == 10 && point[1] == 1) point[0] = 9;
+        var element = new Element { Id = 1, NativeRootClassName = "SWall", CategoryId = (int)BuiltInCategory.OST_Walls, Geometry = wall };
+        var steps = new HostCutSteps();
+        steps.Classify(4137);
+        steps.Add((4137, 2, true));
+        element.CutOutSteps = steps;
+        var state = new ParsingState();
+        state.SystemOccurrenceTypeIds[1] = (1, 3524, (int)Type);
+        state.SystemTypeRoots[Type] = (1, 512, null);
+        state.OwnSourceBasicWallWidths[Type] = 1;
+        state.CompoundLayers[Type] = [new CompoundLayer { ThicknessFt = 1 }];
+        switch (source)
+        {
+            case "native":
+                var native = state.NativeParams[1] = new TfBlockDeserializer.NativeParams();
+                native.DoubleFields["87:m_pCrv.dirVec@0"] = 1;
+                native.DoubleFields["87:m_pCrv.dirVec@1"] = 0;
+                native.DoubleFields["87:m_pCrv.dirVec@2"] = 0;
+                break;
+            case "line":
+                element.Location = new LocationCurve { CurveType = "Line", StartPoint = [0, 0, 0], EndPoint = [10, 0, 0] };
+                break;
+            case "arc":
+                element.Location = new LocationCurve { CurveType = "Arc" };
+                break;
+        }
+        ElementBuilder.MeasureHostSolids(element, state);
+
+        double? area = element.SolidSizes!.Area;
+        Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
     }
 
     [Theory]

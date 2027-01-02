@@ -122,7 +122,7 @@ internal static partial class ElementBuilder
             if (width == null && state.WallTypeSweptGridWidthFeet.TryGetValue((uint)typeId, out double swept))
                 (width, sweptWidth) = (swept, true);
             // End planes can happen to be the type width apart, even for a basic wall.
-            var axis = WallDriveDirection(state, (uint)element.Id);
+            var axis = WallDriveDirection(state, element);
             // A curtain wall type has neither a basic wall width nor layers, and Revit lists no Volume for its wall.
             if (width != null || (state.CompoundLayers.GetValueOrDefault((uint)typeId)?.Sum(layer => layer.ThicknessFt) > 0))
             {
@@ -462,11 +462,28 @@ internal static partial class ElementBuilder
         static bool Covers(IEnumerable<double> crossings, double x) => crossings.Count(cut => cut > x) % 2 == 1;
     }
 
-    private static (double X, double Y)? WallDriveDirection(ParsingState state, uint id)
+    private static (double X, double Y)? WallDriveDirection(ParsingState state, Element element)
     {
-        if (state.OwnWallLocationLines.GetValueOrDefault(id) is not { IsArc: false, DirectionVector: [var x, var y, var z] }) return null;
-        double length = double.Hypot(x, y);
-        return double.IsFinite(length) && length > 0 && Math.Abs(z / length) <= 1e-6 ? (x / length, y / length) : null;
+        uint id = (uint)element.Id;
+        // The curve driver the file decoded for the wall is the drive line. Without one, the native curve direction and then the
+        // location line of the element give it: the Revit 2022 layout stores no direction in its native parameters.
+        if (state.OwnWallLocationLines.TryGetValue(id, out var driver))
+            return driver is { IsArc: false, DirectionVector: [var x, var y, var z] } ? PlanDirection(x, y, z) : null;
+        if (element.NativeModelArc != null || element.Location is { CurveType: "Arc" }) return null;
+        var fields = state.NativeParams.GetValueOrDefault(id)?.DoubleFields;
+        if (fields != null && fields.TryGetValue("87:m_pCrv.dirVec@0", out double dx) && fields.TryGetValue("87:m_pCrv.dirVec@1", out double dy)
+            && fields.TryGetValue("87:m_pCrv.dirVec@2", out double dz)
+            && Parameter.IsSetDouble(dx) && Parameter.IsSetDouble(dy) && Parameter.IsSetDouble(dz))
+            return PlanDirection(dx, dy, dz);
+        if (element.Location is { CurveType: "Line", StartPoint: [var x0, var y0, var z0], EndPoint: [var x1, var y1, var z1] })
+            return PlanDirection(x1 - x0, y1 - y0, z1 - z0);
+        return null;
+
+        static (double X, double Y)? PlanDirection(double x, double y, double z)
+        {
+            double length = double.Hypot(x, y);
+            return double.IsFinite(length) && length > 0 && Math.Abs(z / length) <= 1e-6 ? (x / length, y / length) : null;
+        }
     }
 
     /// <summary>The larger side of a wall: the one pair of parallel vertical planes the width of its type apart. Uneven marks an
@@ -494,12 +511,12 @@ internal static partial class ElementBuilder
         }
 
         var directions = new List<double[]>();
-        (double Low, double High, int Planes, bool Open)? found = null;
+        (double Low, double High, int Planes, bool Open, bool Holed)? found = null;
         foreach (var (direction, _, _) in sides)
         {
             if (directions.Exists(known => IsParallel(known, direction))) continue;
             directions.Add(direction);
-            var planes = new List<(double Offset, double Area, bool Open)>();
+            var planes = new List<(double Offset, double Area, bool Open, List<GeoFace> Faces)>();
             foreach (var (normal, face, area) in sides)
             {
                 if (!IsParallel(normal, direction)) continue;
@@ -507,21 +524,25 @@ internal static partial class ElementBuilder
                 double offset = point[0] * direction[0] + point[1] * direction[1];
                 int index = planes.FindIndex(plane => Math.Abs(plane.Offset - offset) <= 1e-6);
                 bool open = face.InnerVertices is { Count: > 0 };
-                if (index < 0) planes.Add((offset, area, open));
-                else planes[index] = (planes[index].Offset, planes[index].Area + area, planes[index].Open || open);
+                if (index < 0) planes.Add((offset, area, open, new List<GeoFace> { face }));
+                else planes[index] = (planes[index].Offset, planes[index].Area + area, planes[index].Open || open, [.. planes[index].Faces, face]);
             }
             var low = planes.MinBy(plane => plane.Offset);
             var high = planes.MaxBy(plane => plane.Offset);
             if (Math.Abs(high.Offset - low.Offset - width) > 1e-6) continue;
             if (found != null) return null;
-            found = (low.Area, high.Area, planes.Count, low.Open || high.Open);
+            // The pieces of a side can be faces of their own around an opening, so the openings are looked for across the side.
+            bool Holed((double Offset, double Area, bool Open, List<GeoFace> Faces) plane) => BrepMeasures.BoundsOpening(
+                plane.Faces.Select(face => (face.OuterVertices!, BrepMeasures.FaceUnitNormal(face) is { } faceNormal
+                    && faceNormal[0] * direction[0] + faceNormal[1] * direction[1] + faceNormal[2] * direction[2] < 0)).ToList(), direction);
+            found = (low.Area, high.Area, planes.Count, low.Open || high.Open, Holed(low) || Holed(high));
         }
 
         // Sides that differ around a cutout are not all the larger one in Revit. The fallback needs a known drive and no opening.
         if (found is not { } wall) return null;
         double larger = Math.Max(wall.Low, wall.High);
         bool uneven = evenSidesOnly && Math.Abs(wall.High - wall.Low) > 1e-6;
-        if (uneven && (axis == null || !cutsKnown || wall.Open)) return null;
+        if (uneven && (axis == null || !cutsKnown || wall.Open || wall.Holed)) return null;
         if (wall.Planes != 2)
         {
             if (axis is not { } drive || wall.Open || tilted || undrawn || geometry.GhostNodes is { Count: > 0 }) return null;

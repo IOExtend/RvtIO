@@ -65,8 +65,8 @@ public class ReinforcementRecordTests
 
     private static byte[] Block(int classId, Action<BinaryWriter> body)
     {
-        var stream = new MemoryStream();
-        var w = new BinaryWriter(stream);
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
         w.Write((ushort)classId);
         body(w);
         return stream.ToArray();
@@ -81,8 +81,8 @@ public class ReinforcementRecordTests
     private static ReinforcementData ReadPartition(FileSchema schema, bool scene, bool sceneBars, byte[][] blocks, int skipHeader = 0,
         bool connections = false, bool framed = true)
     {
-        var stream = new MemoryStream();
-        var w = new BinaryWriter(stream);
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
         var items = new List<PartitionFraming.ProjectItem>();
         for (int i = 0; i < blocks.Length; i++)
         {

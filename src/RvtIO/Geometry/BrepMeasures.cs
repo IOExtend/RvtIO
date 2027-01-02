@@ -68,10 +68,57 @@ internal static class BrepMeasures
 
     private readonly record struct BoundaryPoint(double X, double Y, double Z);
 
+    private const double PointTolerance = 1e-9; // Feet.
+
     // Coplanar faces wound in the same direction share oppositely directed seams. Measure only the single outside loop;
     // a second loop can be a hole even when no individual face has inner rings.
     internal static double? PlanBoundaryLength(IReadOnlyList<(List<double[]> Ring, bool Reverse)> faces)
     {
+        var next = UnpairedSeams(faces);
+        if (next is null || next.Count < 3) return null;
+
+        var start = next.First().Key;
+        var current = start;
+        double length = 0;
+        while (next.Remove(current, out var end))
+        {
+            length += double.Hypot(end.X - current.X, end.Y - current.Y);
+            current = end;
+        }
+        return current == start && next.Count == 0 && double.IsFinite(length) ? length : null;
+    }
+
+    /// <summary>Whether the faces of one plane bound an opening. Their shared seams are cancelled and the boundary that is left
+    /// must be loops that all turn the same way about <paramref name="normal"/>: separate pieces of one side do, while a hole
+    /// turns the other way. A vertex that starts two edges, or a seam that repeats, is not proved to be pieces, so it counts as
+    /// an opening.</summary>
+    internal static bool BoundsOpening(IReadOnlyList<(List<double[]> Ring, bool Reverse)> faces, double[] normal)
+    {
+        var next = UnpairedSeams(faces);
+        if (next is null) return true;
+        var turns = new List<double>();
+        while (next.Count > 0)
+        {
+            var start = next.First().Key;
+            var current = start;
+            double turn = 0;
+            do
+            {
+                if (!next.Remove(current, out var end)) return true;
+                turn += (current.Y * end.Z - current.Z * end.Y) * normal[0] + (current.Z * end.X - current.X * end.Z) * normal[1]
+                    + (current.X * end.Y - current.Y * end.X) * normal[2];
+                current = end;
+            } while (current != start);
+            turns.Add(turn);
+        }
+        return turns.Any(turn => turn == 0 || Math.Sign(turn) != Math.Sign(turns[0]));
+    }
+
+    /// <summary>The seams that only one face has: a map from each point to the next along the outside of the faces. Null where a
+    /// seam repeats, or a point starts two edges.</summary>
+    private static Dictionary<BoundaryPoint, BoundaryPoint>? UnpairedSeams(IReadOnlyList<(List<double[]> Ring, bool Reverse)> faces)
+    {
+        var points = new List<BoundaryPoint>();
         var edges = new Dictionary<(BoundaryPoint From, BoundaryPoint To), bool>();
         foreach (var (ring, reverse) in faces)
         {
@@ -95,20 +142,19 @@ internal static class BrepMeasures
         var next = new Dictionary<BoundaryPoint, BoundaryPoint>();
         foreach (var (edge, paired) in edges)
             if (!paired && !next.TryAdd(edge.From, edge.To)) return null;
-        if (next.Count < 3) return null;
+        return next;
 
-        var start = next.First().Key;
-        var current = start;
-        double length = 0;
-        while (next.Remove(current, out var end))
+        // A seam whose ends differ only in the last bits of a rounded coordinate is the same point. Points farther apart
+        // stay distinct, so a narrow hole is still a hole.
+        BoundaryPoint Point(double[] point)
         {
-            length += double.Hypot(end.X - current.X, end.Y - current.Y);
-            current = end;
+            var candidate = new BoundaryPoint(point[0], point[1], point[2]);
+            foreach (var known in points)
+                if (Math.Abs(known.X - candidate.X) <= PointTolerance && Math.Abs(known.Y - candidate.Y) <= PointTolerance
+                    && Math.Abs(known.Z - candidate.Z) <= PointTolerance) return known;
+            points.Add(candidate);
+            return candidate;
         }
-        return current == start && next.Count == 0 && double.IsFinite(length) ? length : null;
-
-        // Do not weld close but distinct edges: a narrow hole is still a hole.
-        static BoundaryPoint Point(double[] point) => new(point[0], point[1], point[2]);
     }
 
     /// <summary>Face area with its inner loops subtracted; null when the face has no outer loop.</summary>
