@@ -3100,6 +3100,27 @@ public partial class FamilyTypeProgramTests
     }
 
     [SkippableFact]
+    public void AStoredCutterArrayWithoutTheCutterFlagStillExtendsOnThePage()
+    {
+        var document = CutterWorld.Document(new CutterOptions { Xs = [-1.2, -0.7, -0.2], Size = 0.4 },
+            CutterWorld.Type(0.4), CutterWorld.Type(0.4, count: 4));
+        var indexes = new[] { 0, 1 };
+        var expected = indexes.Select(index => ElementMeshes.ComputeFamilyType(document, index, smooth: true)).ToArray();
+        Assert.All(expected, type => Assert.Null(type.Refusal));
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, indexes, Scale);
+        Assert.NotNull(program.Data);
+        var legacy = JsonNode.Parse(program.Data)!;
+        foreach (var placement in legacy["model"]!["placements"]!.AsArray())
+        {
+            var array = placement!["array"]!.AsObject();
+            Assert.Equal(CutterWorld.ArrayId, array["id"]!.GetValue<int>());
+            Assert.True(array.Remove("cutter"));
+        }
+
+        Assert.Equal(2, Compare(expected, Run(legacy.ToJsonString()), "legacy cutter array", document.RawData.Family!.Prepared!));
+    }
+
+    [SkippableFact]
     public void ACutByAnArrayThatHoldsItsLastMemberIsComputedAsInCSharp()
     {
         var codes = AssertSameCut(CutterWorld.Document(new CutterOptions { Xs = [-1.2, -0.6, 0], Size = 0.4, LastHeld = true },

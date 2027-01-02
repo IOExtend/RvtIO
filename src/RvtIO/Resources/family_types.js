@@ -4659,7 +4659,8 @@
       const arrays = new Map();
       for (const placement of model.placements) {
         const array = placement.array;
-        if (array?.id === undefined || array.cutter) continue;
+        // Older programs only wrote an array id for cutters and did not write the flag.
+        if (array?.id === undefined || array.cutter !== false) continue;
         if (!arrays.has(array.id)) arrays.set(array.id, []);
         arrays.get(array.id).push(placement);
       }
