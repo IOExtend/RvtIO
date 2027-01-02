@@ -403,6 +403,21 @@ public class FamilyTypeCatalogTests
         Assert.Equal(1, Of(made.Rows[0], Count));
     }
 
+    // A row that an earlier one of its name shadows loads nothing: its cells do not decide what the columns are.
+    [Fact]
+    public void AShadowedRowDoesNotDecideWhatTheColumnsAre()
+    {
+        var unset = Types(new RvtFamilyType("saved", [.. Saved().Parameters.Select(parameter =>
+            parameter.Id == Part ? Value(Part, StorageType.ElementId, null) : parameter)]));
+
+        var made = Made(",Part##OTHER##\nsame,Handle : Small\ncontrol,Handle : Large\nsame,Bad", unset);
+
+        Assert.Null(made.Error);
+        Assert.Equal(221, Of(made.Rows[0], Part));
+        Assert.Equal(222, Of(made.Rows[1], Part));
+        Assert.Equal("catalog-value", made.Rows[2].Refusal?.Code);
+    }
+
     // What the catalogue does not list is that of the current type: not of the first one, nor of the one named as the row.
     [Theory]
     [InlineData("new")]

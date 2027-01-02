@@ -227,6 +227,18 @@ internal static class FamilyTypeCatalog
             return drivingBy[key] = Read(row.Id) || formulas.CalculatedFrom(row.Id) is not { } calculated || calculated.Any(Read);
         }
 
+        // Of the rows of one name Revit loads the first: a row that an earlier one of its name shadows loads nothing, so its cells
+        // must not decide what the columns are (an unset parameter of its would otherwise refuse the others). Those shadowed are
+        // still reported where they stand.
+        var first = new Dictionary<string, Row>(StringComparer.Ordinal);
+        var shadowed = new bool[table.Rows.Count];
+        for (int position = 0; position < table.Rows.Count; position++)
+        {
+            var row = table.Rows[position];
+            shadowed[position] = !(first.TryAdd(row.Name, row) || row.Cells.SequenceEqual(first[row.Name].Cells));
+        }
+        var loading = new Table(table.Columns, [.. table.Rows.Where((_, position) => !shadowed[position])], table.EightBit);
+
         // Revit warns about a column that names no parameter and ignores it. A parameter that differs from the column only in
         // case or spaces may be taken for it: unless every cell repeats what it stores, it must shape nothing, and its value in
         // a row is not known. With no such parameter the column may name an unread family definition or a stored built-in
@@ -265,14 +277,14 @@ internal static class FamilyTypeCatalog
             foreach (var (key, declared) in near)
             {
                 if (savedById.GetValueOrDefault(key) is { } held
-                    && table.Rows.All(row => Repeats(row.Cells.ElementAtOrDefault(column), held, declared.SpecType))) continue;
+                    && loading.Rows.All(row => Repeats(row.Cells.ElementAtOrDefault(column), held, declared.SpecType))) continue;
                 if (Drives(key) || formulas.Reads(declared.Id)) return false;
                 unsure.Add(key);
             }
             return true;
         }
 
-        var (targets, unknown) = Targets(table, types, declarations, savedById, elements, Passed);
+        var (targets, unknown) = Targets(loading, types, declarations, savedById, elements, Passed);
         if (targets == null) return Refused(table, new("catalog-column", unknown!));
 
         // A measured value that shapes the type is the saved one where the dimension it labels stands between places that the row
@@ -317,14 +329,14 @@ internal static class FamilyTypeCatalog
 
         var reporting = declarations.Where(pair => pair.Value.Reporting).Select(pair => pair.Key).ToHashSet();
 
-        // Of the rows of one name Revit loads the first.
-        var first = new Dictionary<string, Row>(StringComparer.Ordinal);
+        // Of the rows of one name Revit loads the first, and the shadowed ones are reported where they stand.
         var rows = new List<RvtCatalogType>(table.Rows.Count);
         var added = new List<RvtFamilyType>();
         var index = new List<int>(table.Rows.Count);
-        foreach (var row in table.Rows)
+        for (int position = 0; position < table.Rows.Count; position++)
         {
-            var (type, why) = first.TryAdd(row.Name, row) || row.Cells.SequenceEqual(first[row.Name].Cells)
+            var row = table.Rows[position];
+            var (type, why) = !shadowed[position]
                 ? Synthesized(row)
                 : (null, new RvtFamilyRefusal("catalog-value", "an earlier row has this name, and Revit loads that one"));
             rows.Add(new(row.Name, type, why));
