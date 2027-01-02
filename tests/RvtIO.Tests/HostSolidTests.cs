@@ -321,6 +321,27 @@ public class HostSolidTests
         Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
     }
 
+    [Fact]
+    public void HiddenShellDoesNotTakeAwayTheAreaOfAWall()
+    {
+        var geometry = Box(10, 1, 8, volume: 80);
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        geometry.NodeMeasures = [new MeshNodeMeasure(1, 0, 80)];
+        // A triangular prism beside the wall on a node that is not drawn: two of its sides are oblique to the wall.
+        (double X, double Y)[] corners = [(3, 5), (5, 5), (4, 6)];
+        static List<double[]> Ring(IEnumerable<(double X, double Y)> points, double z) => [.. points.Select(p => new[] { p.X, p.Y, z })];
+        List<List<double[]>> loops = [Ring(Enumerable.Reverse(corners), 0), Ring(corners, 8)];
+        for (int i = 0; i < 3; i++)
+        {
+            var (a, b) = (corners[i], corners[(i + 1) % 3]);
+            loops.Add([[a.X, a.Y, 0], [b.X, b.Y, 0], [b.X, b.Y, 8], [a.X, a.Y, 8]]);
+        }
+        geometry.Faces.AddRange(loops.Select(loop => new GeoFace { PlaneSurface = true, GeometryNode = -2, OuterVertices = loop }));
+        geometry.BrepSolids!.Add(new GeoBrepSolid { IsClosed = true, FaceIndices = [6, 7, 8, 9, 10] });
+
+        Assert.Equal(80, Measure("SWall", geometry, width: 1).SolidSizes!.Area!.Value, 6);
+    }
+
     private static GeometryData SteppedWall(bool bothSides, bool? openingPatches = null, (double X, double Y)[]? outline = null)
     {
         // Each recess occupies half the run. With opposite recesses, neither extreme contains more than half a side.

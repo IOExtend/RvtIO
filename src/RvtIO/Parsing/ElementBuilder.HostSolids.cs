@@ -520,14 +520,13 @@ internal static partial class ElementBuilder
     {
         bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
         var sides = new List<(double[] Normal, GeoFace Face, double Area)>();
-        bool tilted = false, undrawn = false;
+        // Every check below sees the faces the mesh draws, and no others.
+        var drawn = new List<GeoFace>();
+        bool tilted = false;
         foreach (var face in geometry.ReadFaces)
         {
-            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken))
-            {
-                undrawn = true;
-                continue;
-            }
+            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) continue;
+            drawn.Add(face);
             if (!face.PlaneSurface || face.CurvedSurface) return null;
             if (BrepMeasures.FaceUnitNormal(face) is not { } normal || BrepMeasures.NetFaceArea(face) is not { } area) return null;
             tilted |= Math.Abs(normal[2]) is > 1e-6 and < 1 - 1e-6;
@@ -572,27 +571,28 @@ internal static partial class ElementBuilder
         // An oblique vertical face is neither a side nor an end of the wall, so no side plane covers its whole side, and a
         // V-shaped recess would leave its faces out of the sides. Only a shaft may have one: its corners are the mouths of its holes.
         var mouths = new List<double[]>();
-        foreach (var face in geometry.ReadFaces)
+        foreach (var face in drawn)
             if (face.InnerVertices is { } holes && BrepMeasures.FaceUnitNormal(face) is { } up && Math.Abs(up[2]) > 1 - 1e-6)
                 foreach (var hole in holes) mouths.AddRange(hole);
+        bool OfShaft(GeoFace face) => face.OuterVertices!.All(point => mouths.Exists(mouth => Math.Abs(mouth[0] - point[0]) <= 1e-6
+            && Math.Abs(mouth[1] - point[1]) <= 1e-6 && Math.Abs(mouth[2] - point[2]) <= 1e-6));
         double[] alongEnd = axis is { } lineAxis ? [lineAxis.X, lineAxis.Y] : [-wall.Direction[1], wall.Direction[0]];
         double Run(double[] point) => point[0] * alongEnd[0] + point[1] * alongEnd[1];
         double runLow = double.PositiveInfinity, runHigh = double.NegativeInfinity;
-        foreach (var face in geometry.ReadFaces)
+        foreach (var face in drawn)
             foreach (var point in face.OuterVertices!) (runLow, runHigh) = (Math.Min(runLow, Run(point)), Math.Max(runHigh, Run(point)));
-        foreach (var face in geometry.ReadFaces)
+        foreach (var face in drawn)
         {
             if (BrepMeasures.FaceUnitNormal(face) is not { } normal) return null;
             if (Math.Abs(normal[2]) > 1e-6 || IsParallel(normal, wall.Direction) || IsParallel(normal, alongEnd)) continue;
             // A mitred end is oblique too, but it reaches one end of the body.
             if (face.OuterVertices!.Exists(point => Math.Abs(Run(point) - runLow) <= 1e-6 || Math.Abs(Run(point) - runHigh) <= 1e-6)) continue;
-            if (face.OuterVertices!.All(point => mouths.Exists(mouth => Math.Abs(mouth[0] - point[0]) <= 1e-6
-                && Math.Abs(mouth[1] - point[1]) <= 1e-6 && Math.Abs(mouth[2] - point[2]) <= 1e-6))) continue;
+            if (OfShaft(face)) continue;
             return null;
         }
 
         bool stepped = wall.Planes != 2;
-        if (stepped && (tilted || undrawn || geometry.GhostNodes is { Count: > 0 })) return null;
+        if (stepped && (tilted || drawn.Count < geometry.ReadFaces.Count || geometry.GhostNodes is { Count: > 0 })) return null;
         // A side counts only where material remains. Check for openings across the whole side even when the cut
         // history allows unequal sides, since coplanar patches can surround a hole without storing an inner ring.
         if ((uneven || stepped) && (wall.Open || Holed(wall.LowSide, wall.Direction) || Holed(wall.HighSide, wall.Direction))) return null;
@@ -604,7 +604,7 @@ internal static partial class ElementBuilder
             double Offset(double[] point) => (point[1] - origin[1]) * drive.X - (point[0] - origin[0]) * drive.Y;
             double low = double.PositiveInfinity, high = double.NegativeInfinity;
             double start = double.PositiveInfinity, end = double.NegativeInfinity;
-            foreach (var face in geometry.ReadFaces)
+            foreach (var face in drawn)
             {
                 foreach (var point in face.OuterVertices!)
                 {
