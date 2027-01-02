@@ -1,7 +1,9 @@
 using System.Text;
 using RvtIO.BuiltIns;
+using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 using Capture = RvtIO.Parsing.WideBlockWalker.Capture;
 using Kind = RvtIO.Parsing.WideBlockWalker.CaptureKind;
@@ -93,7 +95,7 @@ public class ReinforcementRecordTests
         => ReadPartition(Schema(), scene, sceneBars, blocks);
 
     private static ReinforcementData ReadPartition(FileSchema schema, bool scene, bool sceneBars, byte[][] blocks, int skipHeader = 0,
-        bool connections = false, bool framed = true)
+        bool connections = false, bool framed = true, bool useFrames = false)
     {
         using var stream = new MemoryStream();
         using var w = new BinaryWriter(stream);
@@ -110,7 +112,7 @@ public class ReinforcementRecordTests
         }
         byte[][] chunks = [stream.ToArray()];
         return RebarReader.Read([chunks], schema, Enumerable.Range(1, blocks.Length).Select(id => (uint)id).ToHashSet(),
-            framed: connections && framed ? [new(chunks, items, 8)] : null,
+            framed: (connections && framed || useFrames) ? [new(chunks, items, 8)] : null,
             readSceneTables: scene, readSceneBars: sceneBars, readConnections: connections);
     }
 
@@ -235,24 +237,45 @@ public class ReinforcementRecordTests
         Assert.Empty(data.Bars);
     }
 
-    [Fact]
-    public void ASketchedFloorListsTheLengthOfTheCurvesItsLinesAreDrivenBy()
+    [Theory]
+    [InlineData(6L, 1d, false, 20d, "6096 mm")]
+    [InlineData(7L, 1d, true, null, "6096 mm")] // an unresolved positive reference
+    [InlineData(-1L, 1d, true, null, "6096 mm")]
+    [InlineData(0L, 1d, true, null, "6096 mm")]
+    [InlineData(2147483648L, 1d, true, null, "6096 mm")]
+    [InlineData(6L, 0d, false, null, null)]
+    [InlineData(6L, double.NaN, false, null, null)]
+    public void ASketchedFloorRequiresEveryListedLine(long last, double closingDirection, bool fallback, double? perimeter, string? displayed)
     {
         // a line of the boundary whose driver holds its curve and another line of 8
-        byte[] Boundary(double length) => Element(CurveElem, w =>
+        byte[] Boundary(double length, double x, double y, double dx, double dy) => Element(CurveElem, w =>
         {
             w.Write(uint.MaxValue); w.Write((ushort)CurveDriver);
             w.Write(false); w.Write(0.0);
             w.Write(uint.MaxValue); w.Write((ushort)Line);
             w.Write(uint.MaxValue); w.Write((ushort)Line);
-            foreach (double value in (double[])[0, length, 0, 0, 0, 1, 0, 0, 0, 8, 0, 0, 0, 0, 1, 0]) w.Write(value);
+            foreach (double value in (double[])[0, length, x, y, 0, dx, dy, 0, 0, 8, 0, 0, 0, 0, 1, 0]) w.Write(value);
         });
-        var data = Read(true,
+        var data = ReadPartition(Schema(), true, false,
+        [
             Element(Floor, _ => { }),
-            Element(VarSketch, w => { w.Write(1L); w.Write(2); w.Write(3L); w.Write(4L); }),
-            Boundary(4), Boundary(6));
+            Element(VarSketch, w => { w.Write(1L); w.Write(4); w.Write(3L); w.Write(4L); w.Write(5L); w.Write(last); }),
+            Boundary(4, 0, 0, 1, 0), Boundary(6, 4, 0, 0, 1), Boundary(4, 4, 6, -1, 0), Boundary(6, 0, 6, 0, -closingDirection),
+        ], useFrames: true);
 
-        Assert.Contains(new StoredRebarValue((int)BuiltInParameter.HOST_PERIMETER_COMPUTED, StorageType.Double, 10.0), data.StoredValues[1]);
+        var stored = data.StoredValues.GetValueOrDefault(1u) ?? [];
+        Assert.Equal(perimeter, (double?)stored.SingleOrDefault(value => value.ParameterId == (int)BuiltInParameter.HOST_PERIMETER_COMPUTED).Value);
+        var floor = new Element { Id = 1, NativeRootClassName = "Floor", CategoryId = (int)BuiltInCategory.OST_Floors,
+            SolidSizes = fallback ? new HostSolidSizes(null, Perimeter: 20) : null };
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [floor], Metadata = new() { RevitVersion = "2022" },
+            RebarStoredValues = new Dictionary<uint, IReadOnlyList<StoredRebarValue>> { [1] = stored } });
+        var mesh = new TriangleMesh { Positions = [0, 0, 0, 4, 0, 0, 0, 6, 0, 4, 6, 0], Indices = [0, 1, 2, 2, 1, 3],
+            Normals = [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1] };
+        var meshes = new MeshSet { Elements = [new ElementMesh { ElementId = floor.Id, Meshes = [mesh], Coverage = MeshCoverage.Complete }] };
+        var scene = IOScene.SceneJson.Read(IOScene.SceneJson.Write(RvtSceneReader.Read(document, meshes, new() { ModelKey = "m" }).Document));
+        var product = Assert.Single(scene.Elements);
+        var instance = scene.PropertySets.SingleOrDefault(set => set.Key == "revit:instance" && product.PropertySetIds.Contains(set.Id));
+        Assert.Equal(displayed, instance?.Properties.SingleOrDefault(property => property.Name == "Perimeter")?.Value.Text);
     }
 
     private static byte[] FabricArea(int host, double cover, params (long Sheet, bool Deleted)[] sheets) =>

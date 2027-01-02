@@ -550,7 +550,7 @@ internal static partial class RebarReader
         var outlined = new HashSet<uint>();
         var extruded = new HashSet<uint>();
         // the sketch of an element by the element that names it; null where two do
-        var sketchOf = new Dictionary<uint, (long Plane, List<uint> Lines)?>();
+        var sketchOf = new Dictionary<uint, (long Plane, List<uint?> Lines)?>();
         // The narrow element walk of Revit 2022 ends before the cover settings of some of these records.
         var wall = readSceneBars ? schema.ByName("SWall")?.Id : null;
         var arcWall = readSceneBars ? schema.ByName("ArcWall")?.Id : null;
@@ -619,8 +619,9 @@ internal static partial class RebarReader
             {
                 var drawn = walker.Run(data, offset, size, cls);
                 if (!drawn.Exact || drawn.Captures.FirstOrDefault(c => c.Key == "SketchBase.m_userId").Integer is not (> 0 and <= int.MaxValue and long user)) return;
-                var lines = drawn.Captures.Where(c => c.Key == "ElementIdPlusIndex.m_elementId" && c.Integer is > 0 and <= int.MaxValue)
-                    .Select(c => (uint)c.Integer).ToList();
+                // Keep invalid slots so they cannot turn an incomplete sketch into a shorter one.
+                var lines = drawn.Captures.Where(c => c.Key == "ElementIdPlusIndex.m_elementId")
+                    .Select(c => c.Integer is > 0 and <= int.MaxValue ? (uint?)c.Integer : null).ToList();
                 long plane = drawn.Captures.FirstOrDefault(c => c.Key == "Sketch.m_sketchPlaneId").Integer;
                 if (!sketchOf.TryAdd((uint)user, (plane, lines))) sketchOf[(uint)user] = null;
                 return;
@@ -978,7 +979,8 @@ internal static partial class RebarReader
         foreach (var id in extruded)
             if (sketchOf.GetValueOrDefault(id) is var (plane, _) && plane is > 0 and <= int.MaxValue)
                 AddStored(id, BuiltInParameter.SKETCH_PLANE_PARAM, Model.StorageType.ElementId, (int)plane);
-        var lineIds = sloped.Concat(outlined).SelectMany(id => sketchOf.GetValueOrDefault(id)?.Lines ?? []).ToHashSet();
+        var lineIds = sloped.Concat(outlined).SelectMany(id => sketchOf.GetValueOrDefault(id)?.Lines ?? [])
+            .Where(line => line.HasValue).Select(line => line.GetValueOrDefault()).ToHashSet();
         if (lineIds.Count > 0)
         {
             var slopes = new Dictionary<uint, SketchSlope>();
@@ -988,7 +990,7 @@ internal static partial class RebarReader
                 if (!line.Exact) return;
                 slopes.TryAdd(id, SketchSlopeOf(line.Captures) with { Length = DriverCurveLength(walker, line) });
             }, framed, ids);
-            SketchSlope? Line(uint line) => slopes.TryGetValue(line, out var read) ? read : null;
+            SketchSlope? Line(uint? line) => line is uint key && slopes.TryGetValue(key, out var read) ? read : null;
             foreach (var id in sloped)
                 if (sketchOf.GetValueOrDefault(id) is var (_, lines) && SlopeOf(lines.Select(Line)) is double slope)
                     AddStored(id, BuiltInParameter.ROOF_SLOPE, Model.StorageType.Double, slope);

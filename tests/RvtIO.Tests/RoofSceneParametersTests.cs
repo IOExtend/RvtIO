@@ -162,7 +162,12 @@ public class RoofSceneParametersTests
     [InlineData(0, 0d, 0d, 0d, null)]
     // no driver
     [InlineData(-1, 0d, 0d, 0d, null)]
-    public void SketchLineIsAsLongAsTheCurveOfItsDriver(int kind, double start, double end, double radius, double? length)
+    [InlineData(Line, -1d, 3d, 0d, null, 0d)]
+    [InlineData(Line, -1d, 3d, 0d, null, double.NaN)]
+    [InlineData(Line, -1d, 3d, 0d, null, 1d, double.PositiveInfinity)]
+    [InlineData(Line, -1d, 3d, 0d, 8d, 2d)]
+    public void SketchLineIsAsLongAsTheCurveOfItsDriver(int kind, double start, double end, double radius, double? length,
+        double direction = 1, double origin = 0)
     {
         static SchemaField Field(string name, byte type, byte mods = 0, int? size = null) => new(name, type, mods, 0, size, null, null, null);
         var schema = new SchemaDocument
@@ -191,7 +196,7 @@ public class RoofSceneParametersTests
         {
             Pointer(kind);
             Pointer(Line);
-            if (kind == Line) Reals(start, end, 0, 0, 0, 1, 0, 0);
+            if (kind == Line) Reals(start, end, origin, 0, 0, direction, 0, 0);
             if (kind == Arc) Reals(start, end, radius);
             Reals(0, 8, 0, 0, 0, 0, 1, 0);
         }

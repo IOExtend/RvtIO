@@ -29,8 +29,7 @@ internal static partial class RebarReader
 
     /// <summary>The length of the curve that drives a curve element: the straight line or arc of CurveDriver.m_pCrv on the driver of
     /// CurveElem.m_pCurveDriver, whatever else the element or the driver holds; an arc whose ends have one parameter is the whole
-    /// circle. Null without such a curve, and unless both its bounds, and the radius of an arc, are read and set. The walk needs
-    /// its queue links.</summary>
+    /// circle. Null without both bounds and a readable line origin and direction or arc radius. The walk needs its queue links.</summary>
     internal static double? DriverCurveLength(WideBlockWalker walker, WideBlockWalker.Walk walk)
     {
         int driver = WideNativeParams.SingleLinkedObject(walk, -1, "m_pCurveDriver");
@@ -47,10 +46,22 @@ internal static partial class RebarReader
         if (Set("GCurve.m_endParams@0") is not double start || Set("GCurve.m_endParams@1") is not double end) return null;
         return walker.Class(walk.Queue[curve])?.Name switch
         {
-            "GLine" => Math.Abs(end - start),
+            "GLine" => LineLength(),
             "GArc" when Set("GArc.m_radius") is > 0 and double radius => radius * (end == start ? 2 * Math.PI : Math.Abs(end - start)),
             _ => null,
         };
+
+        double? LineLength()
+        {
+            if (Set("GLine.m_origin@0") is not double ox || Set("GLine.m_origin@1") is not double oy || Set("GLine.m_origin@2") is not double oz
+                || Set("GLine.m_dirVec@0") is not double dx || Set("GLine.m_dirVec@1") is not double dy || Set("GLine.m_dirVec@2") is not double dz)
+                return null;
+            // The bounds are parameters, not lengths; the stored direction sets their scale.
+            double length = Math.Abs(end - start) * double.Hypot(double.Hypot(dx, dy), dz);
+            return length > 0 && double.IsFinite(length) && (Distinct(ox, dx) || Distinct(oy, dy) || Distinct(oz, dz)) ? length : null;
+
+            bool Distinct(double origin, double direction) => origin + start * direction != origin + end * direction;
+        }
     }
 
     /// <summary>The one angle of the lines that define the slope of a sketch. Null without such a line, with lines of different
