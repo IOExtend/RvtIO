@@ -14,7 +14,7 @@ public class ReinforcementRecordTests
     private const int Identifier = 1, ElementId = 2, ElemRec = 3, Header = 4, History = 5, HistoryEntry = 6, PartitionCell = 7, SystemBase = 8,
         System = 9, MemberKey = 10, Member = 11, Numbering = 12, Part = 13, PartNumber = 14, SchemaNumber = 15, HeldElement = 16, Area = 17,
         Sheet = 18, SheetType = 19, ElementBase = 20, Layer = 21, InstanceBase = 22, Instance = 23, Step = 24, Symbol = 25, BarType = 26,
-        HookType = 27, Shape = 28, Rounding = 29, InputMember = 30, Connection = 31, First = 32;
+        HookType = 27, Shape = 28, Rounding = 29, InputMember = 30, Connection = 31, First = 32, Container = 41;
 
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null) => new(name, type, mods, 0, null, reference, null, null);
 
@@ -59,6 +59,7 @@ public class ReinforcementRecordTests
             new(InputMember, "InputMemberId", 0, 1, [Id("m_elementId"), Field("m_subelementKey", 4)], []),
             new(Connection, "StructuralConnectionHandler", ElementBase, 1, hasMemberList ? [Field("m_inputMemberIds", 14, 0x50, InputMember)] : [], []),
             new(40, "FabricWireType", ElementBase, 1, [Field("m_wireDiameter", 7)], []),
+            new(Container, "RebarContainer", ElementBase, 1, [Id("m_rebarContainerTypeId"), Id("m_hostId")], []),
             .. new[] { "Rebar", "ReinforcementSettings", "JoistSystem", "JoistSystemAttr" }
                 .Select((name, index) => new SchemaClass(First + index, name, 0, 1, [], [])),
         ],
@@ -208,6 +209,18 @@ public class ReinforcementRecordTests
         Assert.Equal(("S1", 1, 2), (set.ShapeName, set.ShapeStyle, set.StirrupAttachment));
         Assert.Equal(("H90", null), (set.HookName0, set.HookName1));
         Assert.Equal(rounding, set.OwnRounding);
+    }
+
+    // A container has no item here and its host no record: its stored type is read all the same.
+    [Theory]
+    [InlineData(true, 72L, 72)]
+    [InlineData(true, -1L, null)]
+    [InlineData(false, 72L, null)]
+    public void AContainerKeepsItsStoredTypeWithoutAHostFrameOrItems(bool scene, long type, int? listed)
+    {
+        var data = Read(scene, Element(Container, w => { w.Write(type); w.Write((long)Host); }));
+        Assert.Equal(listed, data.Scene.GetValueOrDefault(1u)?.ContainerTypeId);
+        Assert.Empty(data.Bars);
     }
 
     private static byte[] FabricArea(int host, double cover, params (long Sheet, bool Deleted)[] sheets) =>

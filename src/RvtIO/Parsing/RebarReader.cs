@@ -916,7 +916,14 @@ internal static partial class RebarReader
                         reinforcement.StoredValues.TryAdd(id, [new((int)BuiltInParameter.SYMBOL_NAME_PARAM, Model.StorageType.String, containerName)]);
                 }
             }
-            else if (cls == container) { if (ReadContainer(walker, walk, byQueue) is { } found) containers.TryAdd(id, found); }
+            else if (cls == container)
+            {
+                // The stored type of a container depends neither on its host nor on its items; Scene checks the class it names.
+                if (readSceneTables && walk.RootRead
+                    && IntegerOf(byQueue.GetValueOrDefault(-1), "RebarContainer.m_rebarContainerTypeId") is > 0 and <= int.MaxValue and long stored)
+                    reinforcement.Scene.TryAdd(id, new(ContainerTypeId: (int)stored));
+                if (ReadContainer(walker, walk, byQueue) is { } found) containers.TryAdd(id, found);
+            }
             else if (cls == settings) rounding = Rounding(byQueue);
             else if (cls == shape)
             {
@@ -1048,8 +1055,6 @@ internal static partial class RebarReader
         foreach (var (id, (typeId, hostId, inAssembly, items)) in containers)
         {
             if (!hostFrames.TryGetValue((uint)hostId, out var hostFrame)) continue;
-            // The stored type of the container does not depend on its items being solved; Scene checks the class it names.
-            if (readSceneTables && containerNames.ContainsKey(typeId)) reinforcement.Scene.TryAdd(id, new(ContainerTypeId: typeId));
             var solvedItems = new List<RebarBars>();
             for (int index = 0; index < items.Count; index++)
                 if (Solve(items[index]) is { } solvedItem && diameters.TryGetValue(items[index].BarTypeId, out var itemDiameters))
@@ -1061,9 +1066,7 @@ internal static partial class RebarReader
                         ModelPaths = solvedItem.ModelPaths is { } modelPaths ? MovePaths(modelPaths, hostFrame) : null,
                     });
             if (solvedItems.Count > 0 && containerNames.TryGetValue(typeId, out var typeName))
-            {
                 result.TryAdd(id, new RebarBars(-1, 0, null, [], BarTypeName: typeName, Items: solvedItems, InAssembly: inAssembly));
-            }
         }
         var barsOfSystem = members.Values.GroupBy(member => member.System).ToDictionary(group => group.Key, group => group.Count());
         foreach (var (id, (systemId, layerIndex, index, inAssembly)) in members)
