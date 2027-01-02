@@ -695,8 +695,10 @@ internal static partial class ElementBuilder
         List<GeoFace> faces, scoped ref Dictionary<int, int>? opposed)
     {
         if (!exists || node <= 0 || !plain) return ref index;
-        var first = faces[index];
-        if (first.GeometryNode <= 0 || first.GeometryNode == node || !IsPlain(first) || first.DrawnDuplicate != null
+        // A retained hidden boundary is judged by the drawn face that stands for it: the hidden copy itself never looks out, and
+        // the drawn face may be the only one of its solid's cap. A second cap of another solid then keeps its own normal.
+        var first = faces[index].DisplayFace;
+        if (first.GeometryNode <= 0 || first.GeometryNode == node || !IsPlain(first)
             || !Opposite(first.Normal, normal)) return ref index;
         return ref CollectionsMarshal.GetValueRefOrAddDefault(opposed ??= [], index, out exists);
     }

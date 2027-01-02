@@ -688,6 +688,95 @@ public class ElementBuilderGeometryTests
         Assert.Equal(kept, ElementBuilder.BuildGeometryData(grep)!.Faces.Count);
     }
 
+    // Two unit boxes touch on x = 1, and a visibility-hidden copy of the left cap of the second one coincides with that cap. Whichever
+    // record comes first, the second box keeps its own cap with its own normal, so both sides of the interface are drawn.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void ATouchingCapStaysWhenAHiddenCopyOfTheOtherCapComesFirst(bool placed, bool hiddenFirst)
+    {
+        var faces = new List<(List<double[]> Ring, double[] Normal, int Node, bool Hidden)>();
+        void Box(double x0, int node)
+        {
+            double x1 = x0 + 1;
+            faces.Add(([[x0, 0, 0], [x0, 1, 0], [x0, 1, 1], [x0, 0, 1]], [-1, 0, 0], node, false));
+            faces.Add(([[x1, 0, 0], [x1, 1, 0], [x1, 1, 1], [x1, 0, 1]], [1, 0, 0], node, false));
+            faces.Add(([[x0, 0, 0], [x1, 0, 0], [x1, 1, 0], [x0, 1, 0]], [0, 0, -1], node, false));
+            faces.Add(([[x0, 0, 1], [x1, 0, 1], [x1, 1, 1], [x0, 1, 1]], [0, 0, 1], node, false));
+            faces.Add(([[x0, 0, 0], [x1, 0, 0], [x1, 0, 1], [x0, 0, 1]], [0, -1, 0], node, false));
+            faces.Add(([[x0, 1, 0], [x1, 1, 0], [x1, 1, 1], [x0, 1, 1]], [0, 1, 0], node, false));
+        }
+        Box(0, 1);
+        Box(1, 2);
+        List<double[]> hiddenRing = [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]];
+        var hidden = (hiddenRing, new double[] { -1, 0, 0 }, 2, true);
+        if (hiddenFirst) faces.Insert(0, hidden);
+        else faces.Add(hidden);
+        List<int> Solid(int node) => faces.Select((face, index) => (face, index))
+            .Where(item => item.face.Node == node && !item.face.Hidden).Select(item => item.index).ToList();
+
+        GeometryData geometry;
+        if (placed)
+        {
+            geometry = new GeometryData
+            {
+                Faces = [.. faces.Select(face => new GeoFace([0, 0, 0], face.Normal)
+                {
+                    OuterVertices = face.Ring, GeometryNode = face.Node, PlacedFromHidden = face.Hidden,
+                })],
+                BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = Solid(1) }, new GeoBrepSolid { IsClosed = true, FaceIndices = Solid(2) }],
+            };
+            ElementBuilder.DeduplicateExactFaces(geometry);
+        }
+        else
+        {
+            geometry = ElementBuilder.BuildGeometryData(new GRepData
+            {
+                BoundingBox = [0, 0, 0, 2, 1, 1],
+                Faces = [.. faces.Select(face => new GRepFace
+                {
+                    XVector = face.Normal, Vertices = face.Ring, GeometryNode = face.Node,
+                    GInfoFlags = face.Hidden ? ProductRules.FaceActiveFlag | 0xE0u : null,
+                })],
+                Solids = [new GRepSolid { IsClosed = true, FaceIndices = Solid(1) }, new GRepSolid { IsClosed = true, FaceIndices = Solid(2) }],
+            })!;
+        }
+
+        var (volume, plusX, minusX) = MeasureFaces(geometry.Faces);
+        Assert.Equal(2, plusX);
+        Assert.Equal(2, minusX);
+        Assert.Equal(2.0, volume, 9);
+    }
+
+    // The signed volume of the triangles, and how many triangles of the plane x = 1 face +X and -X.
+    private static (double Volume, int PlusX, int MinusX) MeasureFaces(IReadOnlyList<GeoFace> faces)
+    {
+        var (meshes, failed) = RvtIO.Meshes.ElementMeshes.Triangulate(faces, _ => 0);
+        Assert.Equal(0, failed);
+        double volume = 0;
+        int plusX = 0, minusX = 0;
+        foreach (var mesh in meshes)
+        {
+            double[] At(int vertex) => [mesh.Positions[3 * vertex], mesh.Positions[3 * vertex + 1], mesh.Positions[3 * vertex + 2]];
+            for (int t = 0; t < mesh.Indices.Length; t += 3)
+            {
+                int a = mesh.Indices[t], b = mesh.Indices[t + 1], c = mesh.Indices[t + 2];
+                var pa = At(a);
+                var pb = At(b);
+                var pc = At(c);
+                volume += (pa[0] * (pb[1] * pc[2] - pb[2] * pc[1]) + pa[1] * (pb[2] * pc[0] - pb[0] * pc[2])
+                    + pa[2] * (pb[0] * pc[1] - pb[1] * pc[0])) / 6;
+                if (pa[0] != 1 || pb[0] != 1 || pc[0] != 1) continue;
+                double nx = mesh.Normals[3 * a];
+                if (nx > 0) plusX++;
+                else if (nx < 0) minusX++;
+            }
+        }
+        return (volume, plusX, minusX);
+    }
+
     // A curtain wall keeps an unfilled box where its body was, which no view draws.
     [Theory]
     [InlineData(0x000880E4u)]
