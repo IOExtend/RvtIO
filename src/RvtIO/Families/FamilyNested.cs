@@ -826,17 +826,24 @@ internal static class FamilyNested
         if (symbols is not [var taken])
             return No("unsupported-construct", $"parameter {chooser} chooses another type for instance {instance}");
         var reporting = shape.Formulas.Reporting;
-        // The texts the symbol holds are those of the instance, but for the ones the host gives it.
+        // Keep the symbol's original texts for stale formulas, even where the host supplies the effective text.
         var fromSymbol = new Dictionary<long, string>();
+        HashSet<long>? ambiguous = null;
         foreach (var (id, text) in taken.Texts)
-            if (shape.Link.HostToNested.TryGetValue(id, out long own) && shape.Formulas.IsText(own) && !texts.ContainsKey(own))
+            if (shape.Link.HostToNested.TryGetValue(id, out long own) && shape.Formulas.IsText(own) && ambiguous?.Contains(own) != true)
             {
-                // Two parameters of the symbol that give one text differently are no more the one of the record order.
                 if (fromSymbol.TryGetValue(own, out var other) && other != text)
-                    return No("unsupported-construct", $"two parameters of the symbol give parameter {own} of the loaded family");
+                {
+                    if (!texts.ContainsKey(own))
+                        return No("unsupported-construct", $"two parameters of the symbol give parameter {own} of the loaded family");
+                    // The host resolves the effective text, but neither stored value is a reliable baseline.
+                    fromSymbol.Remove(own);
+                    (ambiguous ??= []).Add(own);
+                    continue;
+                }
                 fromSymbol[own] = text;
             }
-        foreach (var (id, text) in fromSymbol) texts[id] = text;
+        foreach (var (id, text) in fromSymbol) texts.TryAdd(id, text);
         if (shape.TypedTexts.Any(id => !texts.ContainsKey(id)))
             return No("unsupported-construct", $"a text of instance {instance} differs between the types of its family");
         var typed = Typed(shape, taken);
