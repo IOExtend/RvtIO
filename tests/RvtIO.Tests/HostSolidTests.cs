@@ -243,7 +243,27 @@ public class HostSolidTests
         Assert.Equal(bothSides ? 60 : 70, wall.SolidSizes.Volume!.Value, 6);
     }
 
-    private static GeometryData SteppedWall(bool bothSides)
+    [Theory]
+    [InlineData(null, "7.43224 m²", 70)]
+    [InlineData(false, null, 66)] // an explicit inner ring on each side
+    [InlineData(true, null, 66)]  // the same sides separated into patches
+    public void SteppedWallWithEmbeddedCutChecksBothKindsOfOpening(bool? patches, string? area, double volume)
+    {
+        var wall = Measure("SWall", SteppedWall(bothSides: false, openingPatches: patches), width: 1, hasDriveLine: true,
+            category: BuiltInCategory.OST_Walls, cutoutClass: 4138); // WallEmbedWallGStep
+        Assert.Equal(volume, wall.SolidSizes!.Volume!.Value, 6);
+        wall.SerializedCreatedPhaseId = 9;
+        wall.Parameters = [new Parameter { Id = (int)BuiltInParameter.PHASE_CREATED, Value = 9 }];
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [wall], Metadata = new() { RevitVersion = "2022" } });
+        var output = RvtSceneReader.Read(document, new RvtSceneOptions { ModelKey = "m" }).Document;
+        var scene = IOScene.SceneJson.Read(IOScene.SceneJson.Write(output));
+        var product = Assert.Single(scene.Elements);
+        var instance = Assert.Single(scene.PropertySets, set => set.Key == "revit:instance" && product.PropertySetIds.Contains(set.Id));
+        Assert.Contains(instance.Properties, property => property.Name == "Volume");
+        Assert.Equal(area, instance.Properties.SingleOrDefault(property => property.Name == "Area")?.Value.Text);
+    }
+
+    private static GeometryData SteppedWall(bool bothSides, bool? openingPatches = null)
     {
         // Each recess occupies half the run. With opposite recesses, neither extreme contains more than half a side.
         (double X, double Y)[] outline = bothSides
@@ -254,17 +274,45 @@ public class HostSolidTests
         void Face(List<double[]> loop) => faces.Add(new() { PlaneSurface = true, OuterVertices = loop });
         Face(outline.Select(point => At(point, 0)).Reverse().ToList());
         Face(outline.Select(point => At(point, 8)).ToList());
+        static double[][] Hole(double y) => [[1, y, 3], [3, y, 3], [3, y, 5], [1, y, 5]];
         for (int i = 0; i < outline.Length; i++)
         {
             var a = outline[i];
             var b = outline[(i + 1) % outline.Length];
-            Face([At(a, 0), At(b, 0), At(b, 8), At(a, 8)]);
+            List<double[]> side = [At(a, 0), At(b, 0), At(b, 8), At(a, 8)];
+            if (openingPatches == null || a.Y != b.Y || a.Y is not (0 or 1))
+            {
+                Face(side);
+                continue;
+            }
+            var hole = Hole(a.Y);
+            if (a.Y == 1) hole = [hole[1], hole[0], hole[3], hole[2]];
+            if (openingPatches == true)
+                for (int j = 0; j < 4; j++)
+                {
+                    int next = (j + 1) % 4;
+                    Face([side[j], side[next], hole[next], hole[j]]);
+                }
+            else
+            {
+                Face(side);
+                faces[^1].InnerVertices = [Enumerable.Reverse(hole).ToList()];
+            }
+        }
+        if (openingPatches != null)
+        {
+            var front = Hole(0);
+            var back = Hole(1);
+            for (int i = 0; i < 4; i++)
+            {
+                int next = (i + 1) % 4;
+                Face([front[i], front[next], back[next], back[i]]);
+            }
         }
         return new()
         {
             Faces = faces,
             BrepSolids = [new() { IsClosed = true, FaceIndices = Enumerable.Range(0, faces.Count).ToList() }],
-            NodeMeasures = [new MeshNodeMeasure(0, 0, bothSides ? 60 : 70)],
         };
     }
 
@@ -1004,16 +1052,17 @@ public class HostSolidTests
 
     private static Element Measure(string recordClass, GeometryData geometry, double width = 0, double? basePoint = 0,
         bool? cutout = false, BuiltInCategory category = BuiltInCategory.OST_Floors, double? layerSum = null, bool releaseRecords = false, double? typeLayers = null,
-        int typeBlocks = 1, int occurrenceBlocks = 1, bool hasDriveLine = false)
+        int typeBlocks = 1, int occurrenceBlocks = 1, bool hasDriveLine = false, ushort? cutoutClass = null)
     {
         var element = new Element { Id = 1, NativeRootClassName = recordClass, CategoryId = (int)category, Geometry = geometry };
         if (cutout is { } cut)
         {
             var steps = new HostCutSteps();
-            if (cut)
+            if (cut || cutoutClass != null)
             {
-                steps.Classify(4137);
-                steps.Add((4137, 2, true));
+                ushort classId = cutoutClass ?? 4137;
+                steps.Classify(classId);
+                steps.Add((classId, 2, true));
             }
             element.CutOutSteps = steps;
         }

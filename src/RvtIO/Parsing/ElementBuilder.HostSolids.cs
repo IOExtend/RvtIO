@@ -504,7 +504,7 @@ internal static partial class ElementBuilder
             }
             if (!face.PlaneSurface || face.CurvedSurface) return null;
             if (BrepMeasures.FaceUnitNormal(face) is not { } normal || BrepMeasures.NetFaceArea(face) is not { } area) return null;
-            if (axis is { } drive) projected += area * Across(normal, drive);
+            if (axis is { } projectionAxis) projected += area * Across(normal, projectionAxis);
             tilted |= Math.Abs(normal[2]) is > 1e-6 and < 1 - 1e-6;
             if (Math.Abs(normal[2]) <= 1e-6 && (axis is not { } along || Math.Abs(normal[0] * along.X + normal[1] * along.Y) <= 1e-6))
                 sides.Add((normal, face, area));
@@ -539,16 +539,18 @@ internal static partial class ElementBuilder
             found = (low.Area, high.Area, planes.Count, low.Open || high.Open, direction, low.Faces, high.Faces);
         }
 
-        // Sides that differ around a cutout are not all the larger one in Revit. The fallback needs a known drive and no opening.
+        // Sides that differ around a cutout are not all the larger one in Revit.
         if (found is not { } wall) return null;
         double larger = Math.Max(wall.Low, wall.High);
         bool uneven = evenSidesOnly && Math.Abs(wall.High - wall.Low) > 1e-6;
-        // The pieces of a side can be faces of their own around an opening, so the openings are looked for across the side.
-        if (uneven && (axis == null || !cutsKnown || wall.Open
-            || Holed(wall.LowSide, wall.Direction) || Holed(wall.HighSide, wall.Direction))) return null;
-        if (wall.Planes != 2)
+        if (uneven && (axis == null || !cutsKnown)) return null;
+        bool stepped = wall.Planes != 2;
+        if (stepped && (axis == null || tilted || undrawn || geometry.GhostNodes is { Count: > 0 })) return null;
+        // Projected area counts only where material remains. Check for openings across the whole side even when the cut
+        // history allows unequal sides, since coplanar patches can surround a hole without storing an inner ring.
+        if ((uneven || stepped) && (wall.Open || Holed(wall.LowSide, wall.Direction) || Holed(wall.HighSide, wall.Direction))) return null;
+        if (stepped && axis is { } drive)
         {
-            if (axis is not { } drive || wall.Open || tilted || undrawn || geometry.GhostNodes is { Count: > 0 }) return null;
             var origin = sides[0].Face.OuterVertices![0];
             double Offset(double[] point) => (point[1] - origin[1]) * drive.X - (point[0] - origin[0]) * drive.Y;
             double low = double.PositiveInfinity, high = double.NegativeInfinity;
